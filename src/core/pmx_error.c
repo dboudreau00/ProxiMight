@@ -11,6 +11,7 @@ const char *pmx_status_str(pmx_status status) {
     case PMX_ERR_EXISTS:         return "already exists";
     case PMX_ERR_IO:             return "I/O error";
     case PMX_ERR_PARSE:          return "parse error";
+    case PMX_ERR_CRYPTO:         return "encryption/decryption failed";
     case PMX_ERR_NET:            return "network error";
     case PMX_ERR_TIMEOUT:        return "timed out";
     case PMX_ERR_CONN_REFUSED:   return "connection refused";

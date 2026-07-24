@@ -51,7 +51,10 @@ runs, and is exercised by the app or a test.
 - **No real firewall enforcement.** Lockdown logs what it *would* block.
 - **HTTPS proxy** (CONNECT over TLS to the proxy) returns `UNSUPPORTED` — needs
   a TLS library.
-- **Credentials are stored in plaintext** in the profile. See `PRIVACY-SECURITY.md`.
+- **Credentials at rest**: the profile is now **sealed** (DPAPI on Windows) so
+  passwords no longer hit disk in cleartext; a legacy plaintext profile is
+  migrated on first load. Residual limits (same-user malware, non-Windows still
+  plaintext, no password-derived option yet) are in `PRIVACY-SECURITY.md`.
 
 ## ✅ Landed in Phase 1b
 
@@ -175,7 +178,10 @@ is worse than not proxying. IPv6 is refused the same way.
 ## 🔜 Phase 4 — polish & features
 
 - TLS (mbedTLS/BearSSL): HTTPS proxy + encrypted egress checks.
-- Profile encryption at rest (AES-GCM + a KDF; unlock on launch).
+- Profile encryption at rest: **done on Windows** via DPAPI (`pmx_protect`),
+  transparent, no prompt. Still open: a password-derived key (KDF unlocked at
+  launch) for at-rest protection against same-user offline access, and a
+  Keychain/`libsecret` provider so macOS/Linux stop writing plaintext.
 - SOCKS5 UDP associate; subaddress list; address book; import from Proxifier
   `.ppx`.
 - Optional SOCKS5 proxy (`--proxy`) for Tor users; leak-tested. (Do **not**

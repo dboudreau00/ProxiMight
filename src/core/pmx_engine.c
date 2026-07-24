@@ -42,6 +42,12 @@ struct pmx_engine {
 
     uint64_t last_health_submit_ms;
     pmx_id health_proxy_id;
+
+    /* Set when a load found a profile file that exists but could not be read
+     * (sealed for another user/machine, or corrupt). While set, saving is
+     * refused so the working defaults never clobber the user's real file. A
+     * successful load clears it. */
+    bool profile_locked;
 };
 
 static void engine_bind_backend(pmx_engine *e, pmx_backend *b);
@@ -162,10 +168,20 @@ pmx_status pmx_engine_load_profile(pmx_engine *e, const char *path) {
     pmx_status st = pmx_profile_load(&tmp, path);
     if (st != PMX_OK) {
         pmx_profile_free(&tmp);
+        /* PMX_ERR_IO means "no file" (a clean first run). Any other failure
+         * means a file is there but unreadable — lock saves so we don't
+         * overwrite it with the seeded defaults we're falling back to. */
+        e->profile_locked = (st != PMX_ERR_IO);
+        if (e->profile_locked) {
+            PMX_LOGW("Refusing to overwrite the existing profile at %s until it "
+                     "can be read; saving is disabled this session.",
+                     path);
+        }
         return st;
     }
     pmx_profile_free(&e->profile);
     e->profile = tmp; /* move ownership of the arrays */
+    e->profile_locked = false;
     pmx_lockdown_set_policy(e->lockdown, &e->profile.lockdown);
     pmx_checker_set_opts(e->checker, &e->profile.settings.check);
     pmx_checker_set_opts(e->health_check, &e->profile.settings.check);
@@ -176,6 +192,12 @@ pmx_status pmx_engine_load_profile(pmx_engine *e, const char *path) {
 pmx_status pmx_engine_save_profile(pmx_engine *e, const char *path) {
     if (e == NULL) {
         return PMX_ERR_INVALID_ARG;
+    }
+    if (e->profile_locked) {
+        PMX_LOGW("Not saving: an existing profile at %s could not be read; "
+                 "overwriting it would discard it.",
+                 path);
+        return PMX_ERR_STATE;
     }
     pmx_status st = pmx_profile_save(&e->profile, path);
     if (st == PMX_OK) {

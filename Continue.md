@@ -38,11 +38,11 @@ and MTR hop analysis.
 
 ## 2. Current state at a glance
 
-- **9 commits**, 107 tracked files, **~14,600 lines** of C/H/CPP
-- **13 CTest suites — all passing in both Debug and Release**
+- **10 commits**, ~111 tracked files, **~15,000 lines** of C/H/CPP
+- **14 CTest suites — all passing in both Debug and Release**
 - GUI builds and runs; verified by screenshot on Dashboard, Rules, Settings,
   Connections, VPN, and Checker panels
-- Release binary: 1.9 MB, windowed subsystem (no console flash)
+- Release binary: ~1.9 MB, windowed subsystem (no console flash)
 
 ### Commit history
 ```
@@ -83,6 +83,8 @@ Data lives in `%APPDATA%\ProxiMight\` → `profile.pmxprofile`, `logs\proximight
 ```bash
 tools/build.ps1                    # debug; finds VS, enters dev shell, configures + builds
 tools/build.ps1 -Preset windows-release
+tools/test.ps1                     # ctest in the dev shell (default windows-debug)
+tools/test.ps1 -Preset windows-release   # release has no CTest *preset*; test.ps1 runs it anyway
 tools/run.ps1
 ```
 
@@ -90,6 +92,9 @@ Manual, from a *Developer PowerShell for VS 2022*:
 ```bash
 cmake --preset windows-debug && cmake --build --preset windows-debug && ctest --preset windows-debug
 ```
+Note: `CMakePresets.json` only defines a `windows-debug` **test** preset, so
+`ctest --preset windows-release` fails ("No such test preset"). Use
+`tools/test.ps1 -Preset windows-release` (it runs ctest in the build dir directly).
 
 **Always build BOTH presets before calling anything done** — see §8, bug 9.
 
@@ -187,15 +192,17 @@ forever.
 | Per-app attribution | Exact PID from WinDivert's socket layer; image name via `pmx_procinfo` |
 | Blocking | **Real** — a Block rule drops the connect |
 | Proxy redirection | Written end to end; **never observed on the wire** |
+| Profile at rest | **Sealed** (DPAPI on Windows) via `pmx_protect`; legacy plaintext auto-migrated on load; verified end-to-end in the shipping binary |
 | GUI | dark+light themes, chain-link iconography, 9 panels, DPI-aware, native font |
 
 ---
 
-## 7. Tests — 13 suites, and what each actually proves
+## 7. Tests — 14 suites, and what each actually proves
 
 | Suite | Proves |
 |---|---|
 | `test_socks` | SOCKS4/4a/5 + HTTP CONNECT byte encoding/parsing, base64 |
+| `test_protect` | DPAPI seal/unseal round-trip (incl. empty/embedded-NUL/large); tampered + garbage blobs rejected; `wipe` zeros memory; a saved profile is sealed on disk with **no cleartext password**; a legacy plaintext profile is **migrated to sealed** on load |
 | `test_profile_json` | Profile round-trips, credentials survive, `next_id` never collides |
 | `test_rules` | Glob/port matching, rule precedence, disabled rules skipped, end-to-end resolution |
 | `test_chain_failover` | Chain hop add/move/remove; lockdown hysteresis; fail-open never engages the firewall |
@@ -290,6 +297,11 @@ These are principled, not accidental. Don't "fix" them without thought.
   unelevated → mapped to `PMX_ERR_PERMISSION`)
 - Lockdown genuinely trips to blocking when the configured proxy is unreachable
 - Both VPN config parsers; both status parsers; the process helper
+- **Profile sealing at rest (Windows/DPAPI).** `test_protect` covers the crypto
+  and the file layer; the release binary was run twice against a throwaway
+  `%APPDATA%`: run 1 seeded defaults and saved a `PMXSEAL`-magic file with no
+  `proxies`/`alice` cleartext; run 2 logged "Loaded profile … (sealed)" and
+  re-sealed on exit. Boots clean (no regression from the load-path changes).
 
 ### NOT verified
 - **The packet rewrite on the wire.** Never run elevated against live traffic.
@@ -309,9 +321,16 @@ Priority order if you continue:
 
 1. **Confirm the packet rewrite** on an elevated run, then flip `caps.real` and
    retire the banner (a one-line change). Procedure in `docs/SETUP-WINDIVERT.md`.
-2. **Encrypt the profile at rest.** Proxy passwords are plaintext JSON today —
-   the oldest and most serious wart. Use a platform crypto API (CNG/BCrypt on
-   Windows); do not hand-roll crypto.
+   This is the true #1 but it needs Administrator + live traffic + a real proxy,
+   so it's a *you-drive-it* test, not an autonomous one.
+2. ✅ **Encrypt the profile at rest — DONE on Windows (DPAPI).** `pmx_protect`
+   (seal/unseal + wipe) is the seam; `pmx_profile_save/load` writes a sealed
+   `PMXSEAL` container and migrates legacy plaintext on load; the engine refuses
+   to overwrite a profile it couldn't read. *Still open:* (a) a **password-derived
+   key** (KDF unlocked at launch) if you want at-rest protection against same-user
+   offline access — layer it behind the same `pmx_protect` seam; (b) a
+   **Keychain/`libsecret`** provider so macOS/Linux stop writing plaintext
+   (`pmx_protect_available()` is false there today and the save path warns loudly).
 3. **Real firewall enforcement (WFP)** so lockdown actually blocks rather than
    logging intent. Needs Administrator.
 4. **IPv6 and UDP** (SOCKS5 UDP associate) in the redirect path.

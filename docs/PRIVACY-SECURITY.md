@@ -14,11 +14,43 @@ with anything real.
 
 ## Known issues (current build)
 
-1. **Credentials at rest are plaintext.** `username`/`password` for each proxy
-   are written to `profile.pmxprofile` in cleartext. Anyone who can read that
-   file reads your proxy passwords. **Fix on the roadmap:** encrypt the profile
-   at rest (AES-256-GCM + a KDF, unlocked at launch). Until then, prefer proxies
-   that don't require a password you care about, or accept the exposure.
+1. **Credentials at rest — now sealed (Windows), with limits.** The profile file
+   (`profile.pmxprofile`) is **sealed at rest** before it touches disk. On
+   Windows this uses **DPAPI** (`CryptProtectData`, current-user scope) via
+   `pmx_protect` / `pmx_profile_save`, so `username`/`password` for each proxy no
+   longer sit in cleartext. An existing plaintext profile is **migrated
+   automatically** the first time it is loaded. The on-disk format is a small
+   binary container (`PMXSEAL\0` magic + the sealed blob); the old plaintext JSON
+   is still recognized on load so nothing breaks during the upgrade.
+
+   **What this does and does not protect.** DPAPI binds the ciphertext to your
+   Windows user on this machine: another local account can't read it, and the
+   file copied to a different machine or user can't be decrypted (it will fail to
+   load rather than be silently overwritten — see below). It does **not** protect
+   against malware running as *you* while you are logged in — that code can call
+   `CryptUnprotectData` too. It is at-rest protection, not a defense against a
+   compromised session. There is **no password prompt**; the key is your Windows
+   login, so a forgotten password can't lock you out, but the profile is tied to
+   this account/machine (back it up by exporting, not by copying the file).
+
+   **Platforms without a provider.** The macOS/Linux scaffolds have no at-rest
+   crypto provider wired in yet, so on those builds the profile is written in
+   **plaintext** and the save path logs a loud warning. A Keychain/`libsecret`
+   provider behind the same `pmx_protect` seam is the follow-up there.
+
+   **Stronger option, not yet built.** A password-derived key (a KDF unlocked at
+   launch, AES-GCM) would additionally protect the file against same-user offline
+   access while the app is closed, at the cost of an unlock prompt and a
+   forgot-password footgun. It can layer on top of the same `pmx_protect` seam.
+
+   **Safety valve.** If a profile exists but can't be read (sealed for another
+   user/machine, or corrupt), ProxiMight runs on seeded defaults and **refuses to
+   save**, so it never clobbers the file you couldn't open. Remove or fix the
+   file to start fresh.
+
+   Correctness of the above is covered by `test_protect` (seal/unseal round-trip,
+   tamper rejection, sealed-on-disk with no cleartext password, and legacy
+   migration).
 
 2. **No real kill-switch enforcement yet.** Lockdown currently uses the *stub*
    firewall — it logs what it *would* block but does not actually block. Do not

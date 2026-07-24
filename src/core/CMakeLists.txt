@@ -13,6 +13,7 @@ set(PMX_CORE_SOURCES
     pmx_rule.c
     pmx_chain.c
     pmx_profile.c
+    pmx_protect.c
     pmx_json.c
     pmx_checker.c
     pmx_netpath.c
@@ -55,7 +56,9 @@ target_link_libraries(proximight_core PRIVATE pmx::cjson)
 
 # Platform networking / firewall system libs.
 if(WIN32)
-    target_link_libraries(proximight_core PUBLIC ws2_32 iphlpapi)
+    # ws2_32/iphlpapi: sockets + per-app attribution. crypt32: DPAPI (at-rest
+    # profile sealing in pmx_protect.c).
+    target_link_libraries(proximight_core PUBLIC ws2_32 iphlpapi crypt32)
 
     # --- Optional: WinDivert SDK (real per-app connection monitoring) --------
     # We deliberately do NOT bundle the driver: you supply and verify your own

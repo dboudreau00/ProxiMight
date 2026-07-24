@@ -1,5 +1,6 @@
 #include "proximight/pmx_profile.h"
 #include "proximight/pmx_log.h"
+#include "proximight/pmx_protect.h"
 #include "pmx_json.h"
 
 #include <stdlib.h>
@@ -603,9 +604,11 @@ pmx_status pmx_profile_to_json(const pmx_profile *pf, char **out) {
         cJSON_AddNumberToObject(o, "port", p->port);
         cJSON_AddBoolToObject(o, "use_auth", p->use_auth);
         pmx_json_add_str_if(o, "username", p->username);
-        /* NOTE: password is stored in plaintext in this scaffold. See
-         * docs/PRIVACY-SECURITY.md — encrypting the profile at rest is a
-         * roadmap item before any real use. */
+        /* The password lives in this in-memory JSON, but the file written by
+         * pmx_profile_save is sealed at rest (DPAPI on Windows) so it never
+         * hits disk in cleartext. See pmx_protect.h / docs/PRIVACY-SECURITY.md.
+         * On platforms with no provider the file is still plaintext — the save
+         * path logs a loud warning in that case. */
         pmx_json_add_str_if(o, "password", p->password);
         cJSON_AddBoolToObject(o, "enabled", p->enabled);
         cJSON_AddItemToArray(parr, o);
@@ -902,6 +905,60 @@ static pmx_status read_whole_file(const char *path, char **out, size_t *out_len)
     return PMX_OK;
 }
 
+/* Write `len` bytes atomically: temp file + flush + rename over the target.
+ * (Windows rename() fails if the target exists, hence the remove().) */
+static pmx_status write_file_atomic(const char *path, const void *bytes,
+                                    size_t len) {
+    char tmp[PMX_MAX_PATH + 8];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (f == NULL) {
+        return PMX_ERR_IO;
+    }
+    size_t wr = (len > 0) ? fwrite(bytes, 1, len, f) : 0;
+    fflush(f);
+    fclose(f);
+    if (wr != len) {
+        remove(tmp);
+        return PMX_ERR_IO;
+    }
+    remove(path);
+    if (rename(tmp, path) != 0) {
+        remove(tmp);
+        return PMX_ERR_IO;
+    }
+    return PMX_OK;
+}
+
+/* On-disk container for a sealed profile:
+ *   [0..7]   magic "PMXSEAL\0"      (trailing NUL: never mistaken for text JSON)
+ *   [8..11]  uint32 LE format version
+ *   [12..15] uint32 LE sealed-payload length N
+ *   [16..]   N bytes of sealed blob (from pmx_protect_seal)
+ * A legacy plaintext profile is raw JSON and starts with '{' (or whitespace),
+ * so the magic distinguishes the two unambiguously on load. */
+static const unsigned char PMX_SEAL_MAGIC[8] = {'P', 'M', 'X', 'S',
+                                                'E', 'A', 'L', 0};
+#define PMX_SEAL_HEADER 16u
+#define PMX_SEAL_VERSION 1u
+
+static void put_u32le(unsigned char *p, uint32_t v) {
+    p[0] = (unsigned char)(v & 0xFFu);
+    p[1] = (unsigned char)((v >> 8) & 0xFFu);
+    p[2] = (unsigned char)((v >> 16) & 0xFFu);
+    p[3] = (unsigned char)((v >> 24) & 0xFFu);
+}
+
+static uint32_t get_u32le(const unsigned char *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+static bool looks_sealed(const unsigned char *buf, size_t len) {
+    return buf != NULL && len >= PMX_SEAL_HEADER &&
+           memcmp(buf, PMX_SEAL_MAGIC, sizeof(PMX_SEAL_MAGIC)) == 0;
+}
+
 pmx_status pmx_profile_save(const pmx_profile *pf, const char *path) {
     if (pf == NULL || path == NULL) {
         return PMX_ERR_INVALID_ARG;
@@ -911,29 +968,54 @@ pmx_status pmx_profile_save(const pmx_profile *pf, const char *path) {
     if (st != PMX_OK) {
         return st;
     }
+    size_t json_len = strlen(json);
 
-    char tmp[PMX_MAX_PATH + 8];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    FILE *f = fopen(tmp, "wb");
-    if (f == NULL) {
+    if (pmx_protect_available()) {
+        void *sealed = NULL;
+        size_t sealed_len = 0;
+        st = pmx_protect_seal(json, json_len, &sealed, &sealed_len);
+        pmx_protect_wipe(json, json_len); /* scrub the cleartext copy */
         pmx_profile_string_free(json);
-        return PMX_ERR_IO;
+        if (st != PMX_OK) {
+            PMX_LOGE("Sealing profile '%s' failed (%s); nothing written.",
+                     pf->label, pmx_status_str(st));
+            return st;
+        }
+        if (sealed_len > 0xFFFFFFFFu) {
+            pmx_protect_free(sealed);
+            return PMX_ERR_IO;
+        }
+        size_t total = PMX_SEAL_HEADER + sealed_len;
+        unsigned char *container = (unsigned char *)malloc(total);
+        if (container == NULL) {
+            pmx_protect_free(sealed);
+            return PMX_ERR_NO_MEMORY;
+        }
+        memcpy(container, PMX_SEAL_MAGIC, sizeof(PMX_SEAL_MAGIC));
+        put_u32le(container + 8, PMX_SEAL_VERSION);
+        put_u32le(container + 12, (uint32_t)sealed_len);
+        memcpy(container + PMX_SEAL_HEADER, sealed, sealed_len);
+        pmx_protect_free(sealed);
+
+        st = write_file_atomic(path, container, total);
+        free(container);
+        if (st != PMX_OK) {
+            return st;
+        }
+        PMX_LOGI("Saved profile '%s' to %s (sealed at rest)", pf->label, path);
+        return PMX_OK;
     }
-    size_t len = strlen(json);
-    size_t wr = fwrite(json, 1, len, f);
-    fflush(f);
-    fclose(f);
+
+    /* No at-rest crypto provider on this platform: write plaintext, loudly. */
+    st = write_file_atomic(path, json, json_len);
+    pmx_protect_wipe(json, json_len);
     pmx_profile_string_free(json);
-    if (wr != len) {
-        remove(tmp);
-        return PMX_ERR_IO;
+    if (st != PMX_OK) {
+        return st;
     }
-    remove(path); /* Windows rename() fails if target exists */
-    if (rename(tmp, path) != 0) {
-        remove(tmp);
-        return PMX_ERR_IO;
-    }
-    PMX_LOGI("Saved profile '%s' to %s", pf->label, path);
+    PMX_LOGW("Saved profile '%s' to %s (PLAINTEXT — no at-rest encryption "
+             "provider on this platform)",
+             pf->label, path);
     return PMX_OK;
 }
 
@@ -942,15 +1024,84 @@ pmx_status pmx_profile_load(pmx_profile *pf, const char *path) {
         return PMX_ERR_INVALID_ARG;
     }
     char *buf = NULL;
-    pmx_status st = read_whole_file(path, &buf, NULL);
+    size_t len = 0;
+    pmx_status st = read_whole_file(path, &buf, &len);
     if (st != PMX_OK) {
         return st;
     }
-    st = pmx_profile_from_json(pf, buf);
-    free(buf);
-    if (st == PMX_OK) {
-        pmx_strlcpy(pf->path, path, sizeof(pf->path));
-        PMX_LOGI("Loaded profile '%s' from %s", pf->label, path);
+
+    if (looks_sealed((const unsigned char *)buf, len)) {
+        uint32_t ver = get_u32le((const unsigned char *)buf + 8);
+        uint32_t plen = get_u32le((const unsigned char *)buf + 12);
+        if (ver != PMX_SEAL_VERSION ||
+            (size_t)plen + PMX_SEAL_HEADER > len) {
+            free(buf);
+            PMX_LOGE("Profile %s has an unrecognized or truncated sealed header.",
+                     path);
+            return PMX_ERR_PARSE;
+        }
+        if (!pmx_protect_available()) {
+            free(buf);
+            PMX_LOGE("Profile %s is sealed but this build has no at-rest crypto "
+                     "provider to open it.",
+                     path);
+            return PMX_ERR_UNSUPPORTED;
+        }
+        void *plain = NULL;
+        size_t plain_len = 0;
+        st = pmx_protect_unseal(buf + PMX_SEAL_HEADER, plen, &plain, &plain_len);
+        free(buf);
+        if (st != PMX_OK) {
+            PMX_LOGE("Profile %s could not be decrypted (%s) — it was likely "
+                     "created by a different user or on another machine.",
+                     path, pmx_status_str(st));
+            return PMX_ERR_CRYPTO;
+        }
+        /* cJSON wants a NUL-terminated string; the sealed payload is not. */
+        char *json = (char *)malloc(plain_len + 1);
+        if (json == NULL) {
+            pmx_protect_wipe(plain, plain_len);
+            pmx_protect_free(plain);
+            return PMX_ERR_NO_MEMORY;
+        }
+        memcpy(json, plain, plain_len);
+        json[plain_len] = '\0';
+        pmx_protect_wipe(plain, plain_len);
+        pmx_protect_free(plain);
+
+        st = pmx_profile_from_json(pf, json);
+        pmx_protect_wipe(json, plain_len);
+        free(json);
+        if (st == PMX_OK) {
+            pmx_strlcpy(pf->path, path, sizeof(pf->path));
+            PMX_LOGI("Loaded profile '%s' from %s (sealed)", pf->label, path);
+        }
+        return st;
     }
-    return st;
+
+    /* Legacy plaintext JSON. Parse it, then transparently re-seal it in place
+     * so credentials stop sitting on disk in cleartext from now on. */
+    st = pmx_profile_from_json(pf, buf);
+    pmx_protect_wipe(buf, len);
+    free(buf);
+    if (st != PMX_OK) {
+        return st;
+    }
+    pmx_strlcpy(pf->path, path, sizeof(pf->path));
+
+    if (pmx_protect_available()) {
+        pmx_status mst = pmx_profile_save(pf, path); /* now writes a sealed file */
+        if (mst == PMX_OK) {
+            PMX_LOGI("Migrated plaintext profile '%s' at %s to sealed at-rest "
+                     "storage.",
+                     pf->label, path);
+        } else {
+            PMX_LOGW("Loaded plaintext profile '%s' but could not migrate it to "
+                     "sealed storage (%s); it remains plaintext for now.",
+                     pf->label, pmx_status_str(mst));
+        }
+    } else {
+        PMX_LOGI("Loaded profile '%s' from %s (plaintext)", pf->label, path);
+    }
+    return PMX_OK;
 }

@@ -79,10 +79,19 @@ gui_app *gui_app_create(pmx_engine *engine) {
     pmx_log_set_sink(log_sink, app);
 
     /* Load a saved profile if present; otherwise keep the seeded defaults. */
-    if (pmx_engine_load_profile(engine, app->profile_path) == PMX_OK) {
+    pmx_status load_st = pmx_engine_load_profile(engine, app->profile_path);
+    if (load_st == PMX_OK) {
         PMX_LOGI("Loaded working profile from %s", app->profile_path);
-    } else {
+    } else if (load_st == PMX_ERR_IO) {
         PMX_LOGI("No saved profile; using seeded defaults.");
+    } else {
+        /* The file exists but couldn't be read (sealed for another user/machine,
+         * or corrupt). The engine has locked saving so we won't clobber it. */
+        PMX_LOGE("Existing profile at %s could not be read (%s). Running with "
+                 "defaults; it will not be overwritten. Remove or fix the file "
+                 "to start fresh.",
+                 app->profile_path, pmx_status_str(load_st));
+        gui_app_status(app, "Existing profile couldn't be read — running read-only.");
     }
 
     pmx_profile *pf = pmx_engine_profile(engine);

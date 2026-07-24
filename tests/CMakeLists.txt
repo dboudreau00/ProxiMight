@@ -4,6 +4,7 @@
 set(PMX_TESTS
     test_socks
     test_profile_json
+    test_protect
     test_rules
     test_chain_failover
     test_procinfo

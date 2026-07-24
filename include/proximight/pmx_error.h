@@ -23,6 +23,7 @@ typedef enum pmx_status {
 
     PMX_ERR_IO,            /* file read/write failed                        */
     PMX_ERR_PARSE,         /* malformed profile / protocol data             */
+    PMX_ERR_CRYPTO,        /* seal/unseal failed (bad key/user/machine/tag) */
 
     PMX_ERR_NET,           /* generic socket/network error                  */
     PMX_ERR_TIMEOUT,       /* operation timed out                           */

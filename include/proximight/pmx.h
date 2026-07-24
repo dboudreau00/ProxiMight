@@ -19,6 +19,7 @@
 #include "proximight/pmx_rule.h"
 #include "proximight/pmx_chain.h"
 #include "proximight/pmx_profile.h"
+#include "proximight/pmx_protect.h"
 #include "proximight/pmx_checker.h"
 #include "proximight/pmx_procinfo.h"
 #include "proximight/pmx_netpath.h"

@@ -37,8 +37,10 @@ write **per profile**.
 - **Lockdown (kill-switch)** — a fail-closed firewall posture: if the active
   proxy is unreachable, all other egress is blocked so traffic can't leak
   direct. Policy is per-profile: *fail closed* / *fail to backup* / *fail open*.
-- **Profiles** — everything above is saved per profile (`.pmxprofile`, JSON),
-  importable/exportable and portable.
+- **Profiles** — everything above is saved per profile (`.pmxprofile`), and the
+  file is **sealed at rest** (DPAPI on Windows) so proxy credentials never sit on
+  disk in cleartext. Existing plaintext profiles are upgraded automatically on
+  first load. See [`docs/PRIVACY-SECURITY.md`](docs/PRIVACY-SECURITY.md).
 - **A GUI that isn't an afterthought** — light & dark themes, drag-and-drop rule
   ordering, custom chain-link iconography, and a connections/log view.
 
