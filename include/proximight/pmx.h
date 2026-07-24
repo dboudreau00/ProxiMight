@@ -23,6 +23,7 @@
 #include "proximight/pmx_procinfo.h"
 #include "proximight/pmx_netpath.h"
 #include "proximight/pmx_vpn.h"
+#include "proximight/pmx_proc.h"
 #include "proximight/pmx_relay.h"
 #include "proximight/pmx_backend.h"
 #include "proximight/pmx_lockdown.h"

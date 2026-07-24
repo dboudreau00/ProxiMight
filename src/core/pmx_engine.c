@@ -21,6 +21,7 @@ struct pmx_engine {
     pmx_checker *health_check; /* owned; internal lockdown health probes       */
     pmx_lockdown *lockdown;    /* owned */
     pmx_firewall *firewall;    /* owned; lent to lockdown                       */
+    pmx_vpn_runner *vpn_runner; /* owned; drives the vendor VPN clients          */
 
     bool running;
 
@@ -95,6 +96,7 @@ pmx_engine *pmx_engine_create(void) {
     e->lockdown = pmx_lockdown_create(&e->profile.lockdown, e->firewall);
     e->checker = pmx_checker_create(&e->profile.settings.check);
     e->health_check = pmx_checker_create(&e->profile.settings.check);
+    e->vpn_runner = pmx_vpn_runner_create();
     e->backend = pmx_backend_stub_create();
 
     if (e->inbox_mutex == NULL || e->snap_mutex == NULL || e->lockdown == NULL ||
@@ -127,6 +129,7 @@ void pmx_engine_destroy(pmx_engine *e) {
     }
     pmx_checker_destroy(e->checker);
     pmx_checker_destroy(e->health_check);
+    pmx_vpn_runner_destroy(e->vpn_runner);
     pmx_lockdown_destroy(e->lockdown);
     if (e->firewall != NULL) {
         e->firewall->destroy(e->firewall);
@@ -440,6 +443,9 @@ void pmx_engine_pump(pmx_engine *e) {
      *    to track every in-place edit the GUI makes. */
     engine_refresh_snapshot(e);
 
+    /* Notice a VPN client that exited on its own. */
+    pmx_vpn_runner_poll(e->vpn_runner);
+
     /* 1) Resolve + record + enforce every queued flow. */
     flow_node *n;
     while ((n = inbox_pop(e)) != NULL) {
@@ -508,6 +514,9 @@ void pmx_engine_get_status(pmx_engine *e, pmx_engine_status *out) {
 pmx_checker *pmx_engine_checker(pmx_engine *e) { return e ? e->checker : NULL; }
 pmx_lockdown *pmx_engine_lockdown(pmx_engine *e) { return e ? e->lockdown : NULL; }
 pmx_backend *pmx_engine_backend(pmx_engine *e) { return e ? e->backend : NULL; }
+pmx_vpn_runner *pmx_engine_vpn_runner(pmx_engine *e) {
+    return e ? e->vpn_runner : NULL;
+}
 
 pmx_status pmx_engine_set_backend(pmx_engine *e, pmx_backend *backend) {
     if (e == NULL || backend == NULL) {

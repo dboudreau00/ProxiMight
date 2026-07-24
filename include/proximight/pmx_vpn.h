@@ -134,6 +134,41 @@ pmx_status pmx_vpn_client_detect(pmx_vpn_kind kind, const char *override_path,
 pmx_status pmx_vpn_bringup_command(const pmx_vpn *v, const pmx_vpn_client *client,
                                    char *out, size_t cap);
 
+/* ---- tunnel control ---------------------------------------------------- */
+/*
+ * Brings tunnels up/down by running the vendor client. Note the naming: we
+ * report that the client PROCESS/SERVICE is running, not that a handshake
+ * succeeded — ProxiMight does not (yet) read WireGuard's transfer counters or
+ * OpenVPN's management socket, so claiming "connected" would be a guess.
+ */
+typedef enum pmx_vpn_state {
+    PMX_VPN_DOWN = 0,
+    PMX_VPN_STARTING,
+    PMX_VPN_RUNNING, /* client running / tunnel service installed */
+    PMX_VPN_FAILED,
+    PMX_VPN_STATE__COUNT
+} pmx_vpn_state;
+
+const char *pmx_vpn_state_str(pmx_vpn_state s);
+
+typedef struct pmx_vpn_runner pmx_vpn_runner;
+
+pmx_vpn_runner *pmx_vpn_runner_create(void);
+void pmx_vpn_runner_destroy(pmx_vpn_runner *r);
+
+/* WireGuard needs Administrator (it installs a tunnel service); this returns
+ * PMX_ERR_PERMISSION up front rather than failing obscurely. */
+pmx_status pmx_vpn_up(pmx_vpn_runner *r, const pmx_vpn *v,
+                      const pmx_vpn_client *client);
+pmx_status pmx_vpn_down(pmx_vpn_runner *r, const pmx_vpn *v,
+                        const pmx_vpn_client *client);
+
+/* Refresh child-process states. Call once per pump. */
+void pmx_vpn_runner_poll(pmx_vpn_runner *r);
+
+pmx_vpn_state pmx_vpn_runner_state(pmx_vpn_runner *r, pmx_id vpn_id);
+const char *pmx_vpn_runner_message(pmx_vpn_runner *r, pmx_id vpn_id);
+
 PMX_END_DECLS
 
 #endif /* PROXIMIGHT_PMX_VPN_H */

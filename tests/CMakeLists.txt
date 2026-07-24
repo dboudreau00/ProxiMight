@@ -12,6 +12,7 @@ set(PMX_TESTS
     test_decide_snapshot
     test_netpath
     test_vpn
+    test_proc
 )
 
 foreach(t ${PMX_TESTS})

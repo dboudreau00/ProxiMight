@@ -98,9 +98,22 @@ runs, and is exercised by the app or a test.
   column (raw network distance) next to **Handshake** (what the proxy itself
   costs), plus a **Network path** card with an async hop table.
 
-**Not done:** ProxiMight does not *establish* tunnels. Bringing a link up needs
-the OpenVPN binary or the WireGuard driver, and we drive vendor clients rather
-than reimplementing tunnel crypto — same rule as not bundling WinDivert.
+- **Tunnel control** (`pmx_vpn_run` + `pmx_proc`): Connect/Disconnect drives the
+  vendor client as a child process —
+  `wireguard.exe /installtunnelservice <conf>` (needs Administrator, and says so
+  up front rather than failing obscurely) or `openvpn.exe --config <conf>`
+  (the OpenVPN interactive service handles the privileged parts). The client is
+  auto-detected with a per-profile override path, and the UI prints the exact
+  command Connect will run.
+
+**Deliberately still honest:** the state is reported as **"Client running"**, not
+"Connected". ProxiMight starts the client and watches the process; it does not
+yet read WireGuard's transfer counters or OpenVPN's `--management` socket, so
+claiming a verified handshake would be a guess. Reading one of those is the next
+increment.
+
+**Not done:** ProxiMight does not implement tunnel crypto and never will — it
+drives the vendor clients, the same rule as not bundling WinDivert.
 
 ## 🔜 Phase 1c — the packet rewrite (last mile)
 

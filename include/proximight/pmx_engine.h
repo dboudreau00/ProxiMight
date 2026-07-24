@@ -97,6 +97,8 @@ void pmx_engine_clear_events(pmx_engine *e);
 pmx_checker *pmx_engine_checker(pmx_engine *e);
 pmx_lockdown *pmx_engine_lockdown(pmx_engine *e);
 pmx_backend *pmx_engine_backend(pmx_engine *e);
+/* Tunnel control, polled by pmx_engine_pump(). */
+pmx_vpn_runner *pmx_engine_vpn_runner(pmx_engine *e);
 
 /* Swap the redirection backend (e.g. stub <-> platform). Only when stopped. */
 pmx_status pmx_engine_set_backend(pmx_engine *e, pmx_backend *backend);

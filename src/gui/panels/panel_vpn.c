@@ -60,10 +60,68 @@ static void kv_row(const gui_theme *t, const char *k, const char *v) {
 static void vpn_editor(gui_app *app, pmx_vpn *v) {
     const gui_theme *t = &app->theme;
     const float s = guix_dpi_scale();
+    pmx_profile *pf = pmx_engine_profile(app->engine);
 
     gui_section_header(GUI_ICON_LOCK, v->label[0] ? v->label : "VPN",
                        pmx_vpn_kind_str(v->kind));
     gui_vspace(8 * s);
+
+    /* ---- tunnel control ---- */
+    {
+        pmx_vpn_runner *runner = pmx_engine_vpn_runner(app->engine);
+        pmx_vpn_client client;
+        pmx_vpn_client_detect(v->kind,
+                              v->kind == PMX_VPN_WIREGUARD
+                                  ? pf->settings.wireguard_path
+                                  : pf->settings.openvpn_path,
+                              &client);
+        pmx_vpn_state st = pmx_vpn_runner_state(runner, v->id);
+        const float *sc = (st == PMX_VPN_RUNNING)  ? t->ok
+                          : (st == PMX_VPN_FAILED) ? t->danger
+                          : (st == PMX_VPN_STARTING) ? t->warn
+                                                     : t->text_faint;
+        gui_status_pill(pmx_vpn_state_str(st), sc);
+
+        const char *msg = pmx_vpn_runner_message(runner, v->id);
+        if (msg != NULL && msg[0] != '\0') {
+            igTextDisabled("%s", msg);
+        }
+        gui_vspace(6 * s);
+
+        if (st == PMX_VPN_RUNNING || st == PMX_VPN_STARTING) {
+            if (gui_danger_button("Disconnect", GUI_ICON_STOP)) {
+                pmx_vpn_down(runner, v, &client);
+                gui_app_status(app, "Tunnel stopped.");
+            }
+        } else {
+            if (gui_primary_button("Connect", GUI_ICON_PLAY)) {
+                if (!client.found) {
+                    gui_app_status(app,
+                                   "That VPN client isn't installed — see the "
+                                   "VPN clients card above.");
+                } else {
+                    pmx_status r = pmx_vpn_up(runner, v, &client);
+                    gui_app_status(app,
+                                   r == PMX_OK ? "Tunnel starting…"
+                                   : r == PMX_ERR_PERMISSION
+                                       ? "Needs Administrator (WireGuard installs "
+                                         "a tunnel service)."
+                                       : "Could not start the tunnel — see the log.");
+                }
+            }
+            if (v->kind == PMX_VPN_WIREGUARD && !pmx_proc_is_elevated()) {
+                igSameLine(0, 10 * s);
+                igTextDisabled("(not elevated)");
+            }
+        }
+        gui_vspace(6 * s);
+        gui_note(GUI_ICON_SHIELD,
+                 "Connecting reroutes this machine's traffic through the tunnel. "
+                 "ProxiMight reports that the client is running — it does not yet "
+                 "verify the handshake actually completed.",
+                 t->warn);
+        gui_vspace(10 * s);
+    }
 
     gui_field_label("Label");
     gui_input_text("##vpnlabel", "Tunnel name", v->label, sizeof(v->label), false);
@@ -243,7 +301,7 @@ void panel_vpn(gui_app *app) {
             if (pmx_vpn_bringup_command(sel_for_cmd, &c, cmd, sizeof(cmd)) ==
                 PMX_OK) {
                 gui_field_label("Bring-up command for the selected tunnel "
-                                "(not run yet — see the roadmap)");
+                                "(this is exactly what Connect runs)");
                 igPushStyleColor_Vec4(ImGuiCol_Text,
                                       v4(t->text_dim[0], t->text_dim[1],
                                          t->text_dim[2], 1));
