@@ -101,8 +101,9 @@ int main(int argc, char **argv) {
     }
     gui_app_apply_theme(app);
 
-    /* Dev/test convenience: open straight to a panel, e.g.
-     *   proximight.exe --panel=settings   */
+    /* Dev/test convenience:
+     *   proximight.exe --panel=connections --autostart   */
+    bool autostart = false;
     for (int i = 1; i < argc; i++) {
         if (strncmp(argv[i], "--panel=", 8) == 0) {
             int nav = panel_from_name(argv[i] + 8);
@@ -111,7 +112,12 @@ int main(int argc, char **argv) {
             } else {
                 fprintf(stderr, "unknown --panel value: %s\n", argv[i] + 8);
             }
+        } else if (strcmp(argv[i], "--autostart") == 0) {
+            autostart = true;
         }
+    }
+    if (autostart) {
+        pmx_engine_start(engine);
     }
 
     while (!guix_should_close()) {

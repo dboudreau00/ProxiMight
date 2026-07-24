@@ -26,6 +26,8 @@ src/core/    Portable C engine (no UI, no platform-UI deps)
   pmx_http_connect.c HTTP CONNECT + base64 (pure, testable)
   pmx_checker.c     sync + threaded async proxy health checks
   pmx_lockdown.c    kill-switch state machine + stub firewall
+  pmx_procinfo.c    connection -> owning PID -> image name (Windows)
+  pmx_relay.c       local SOCKSifier that carries redirected connections
   pmx_net.c         cross-platform blocking sockets + monotonic clock
   pmx_thread.c      Win32/pthread threads, mutex, condvar
   pmx_log.c         thread-safe leveled logging with a pluggable sink
@@ -74,6 +76,34 @@ to the stub.
   through its own queue, which the engine/GUI poll.
 - The **log sink** may be called from any thread, so the GUI's log ring is
   mutex-guarded.
+
+### Inline verdicts without losing that simplicity
+
+A real redirection backend can't wait for the next pump — it must allow, block,
+or divert a connection the instant the OS reports it, on its own thread. That
+would normally force locks around the live profile.
+
+Instead the engine publishes a **snapshot**: `pmx_engine_pump()` deep-copies the
+profile into `engine->snap` under a small mutex, and `pmx_engine_decide()`
+resolves against that snapshot from any thread. Backends receive it through the
+optional `set_decide_cb` hook. Consequences worth knowing:
+
+- The live profile stays single-threaded and lock-free (GUI edits need no locks).
+- Edits take effect for backends on the **next pump** — one frame of lag, which
+  is irrelevant for a rule change and is pinned down by
+  `tests/test_decide_snapshot.c`.
+- Profiles are small, so copying once per frame is cheaper and far less
+  error-prone than trying to track every in-place edit the GUI makes.
+
+### The relay
+
+`pmx_relay` is the other half of redirection. The redirect layer registers
+"source port X was really headed to host:port, via this proxy", then NATs the
+connection to the relay's loopback listener. On accept, the relay matches the
+peer's source port, performs `pmx_proxy_handshake()` to the real destination
+through the chosen proxy, and splices bytes. Unmatched connections are dropped,
+so it can never act as an open proxy. It is driver-independent and tested
+standalone (`tests/test_relay.c`).
 
 ## Rule resolution (the heart)
 

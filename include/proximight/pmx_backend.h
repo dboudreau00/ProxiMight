@@ -59,12 +59,29 @@ typedef struct pmx_backend_caps {
 typedef struct pmx_backend_config {
     bool demo_traffic;    /* stub only: generate synthetic flows      */
     int demo_interval_ms; /* spacing between synthetic flows          */
+
+    /* A backend may be able to BLOCK before it can PROXY (that is exactly the
+     * current state of the Windows backend). When a rule says PROXY and the
+     * backend cannot redirect yet, this decides whether the connection is
+     * blocked (fail closed — no silent leak) or allowed out directly
+     * (convenient, leaky). Defaults to true: fail closed. */
+    bool block_when_cannot_proxy;
 } pmx_backend_config;
 
 void pmx_backend_config_defaults(pmx_backend_config *cfg);
 
 /* Called by a backend for every new flow it sees. */
 typedef void (*pmx_flow_cb)(void *user, const pmx_flow *flow);
+
+/*
+ * Ask for a verdict *synchronously*. A redirection backend must decide whether
+ * to allow, block, or divert a connection at the moment the OS reports it —
+ * it cannot wait for the next engine pump. Backends may call this from their
+ * own thread; the engine answers from a lock-protected snapshot of the profile,
+ * so the live profile stays single-threaded and lock-free.
+ */
+typedef void (*pmx_decide_fn)(void *user, const pmx_flow *flow,
+                              pmx_decision *out);
 
 typedef struct pmx_backend pmx_backend;
 struct pmx_backend {
@@ -77,6 +94,12 @@ struct pmx_backend {
     bool (*is_active)(pmx_backend *self);
 
     void (*set_flow_cb)(pmx_backend *self, pmx_flow_cb cb, void *user);
+
+    /* Optional — may be NULL for backends that never need an inline verdict
+     * (the stub, for instance, just reports flows and lets the engine resolve
+     * them on its pump thread). */
+    void (*set_decide_cb)(pmx_backend *self, pmx_decide_fn fn, void *user);
+
     pmx_status (*apply_decision)(pmx_backend *self, const pmx_flow *flow,
                                  const pmx_decision *decision);
 

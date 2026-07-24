@@ -50,6 +50,12 @@ void pmx_profile_init(pmx_profile *pf);
 void pmx_profile_free(pmx_profile *pf);
 void pmx_profile_clear(pmx_profile *pf); /* empties lists, keeps allocations */
 
+/* Deep-copy `src` into `dst`. `dst` must already be initialized; its arrays are
+ * reused and grown as needed (so repeated copies don't churn the allocator).
+ * The engine uses this to publish a snapshot that other threads can resolve
+ * against without locking the live profile. */
+pmx_status pmx_profile_copy(pmx_profile *dst, const pmx_profile *src);
+
 /* Populate a friendly starter profile (a couple of example proxies, a sensible
  * default rule, safe lockdown defaults) so the app is useful on first launch. */
 void pmx_profile_seed_defaults(pmx_profile *pf);

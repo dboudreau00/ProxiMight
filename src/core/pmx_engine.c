@@ -24,6 +24,12 @@ struct pmx_engine {
 
     bool running;
 
+    /* A snapshot of `profile`, refreshed once per pump. Backends resolve
+     * against this from their own threads, which keeps the live profile
+     * single-threaded (and therefore lock-free) on the pump/GUI side. */
+    pmx_profile snap;
+    pmx_mutex *snap_mutex;
+
     pmx_mutex *inbox_mutex;
     flow_node *flow_head, *flow_tail;
 
@@ -36,6 +42,9 @@ struct pmx_engine {
     uint64_t last_health_submit_ms;
     pmx_id health_proxy_id;
 };
+
+static void engine_bind_backend(pmx_engine *e, pmx_backend *b);
+static void engine_refresh_snapshot(pmx_engine *e);
 
 /* ---- flow inbox (called from the backend thread) ----------------------- */
 
@@ -80,18 +89,21 @@ pmx_engine *pmx_engine_create(void) {
     pmx_profile_seed_defaults(&e->profile);
 
     e->inbox_mutex = pmx_mutex_create();
+    pmx_profile_init(&e->snap);
+    e->snap_mutex = pmx_mutex_create();
     e->firewall = pmx_firewall_platform_create();
     e->lockdown = pmx_lockdown_create(&e->profile.lockdown, e->firewall);
     e->checker = pmx_checker_create(&e->profile.settings.check);
     e->health_check = pmx_checker_create(&e->profile.settings.check);
     e->backend = pmx_backend_stub_create();
 
-    if (e->inbox_mutex == NULL || e->lockdown == NULL || e->checker == NULL ||
-        e->health_check == NULL || e->backend == NULL) {
+    if (e->inbox_mutex == NULL || e->snap_mutex == NULL || e->lockdown == NULL ||
+        e->checker == NULL || e->health_check == NULL || e->backend == NULL) {
         pmx_engine_destroy(e);
         return NULL;
     }
-    e->backend->set_flow_cb(e->backend, engine_on_flow, e);
+    engine_bind_backend(e, e->backend);
+    engine_refresh_snapshot(e);
 
     e->status.backend_active = false;
     pmx_strlcpy(e->status.backend_name, e->backend->name,
@@ -126,6 +138,8 @@ void pmx_engine_destroy(pmx_engine *e) {
         n = nx;
     }
     pmx_mutex_destroy(e->inbox_mutex);
+    pmx_mutex_destroy(e->snap_mutex);
+    pmx_profile_free(&e->snap);
     pmx_profile_free(&e->profile);
     pmx_net_shutdown();
     free(e);
@@ -152,6 +166,7 @@ pmx_status pmx_engine_load_profile(pmx_engine *e, const char *path) {
     pmx_lockdown_set_policy(e->lockdown, &e->profile.lockdown);
     pmx_checker_set_opts(e->checker, &e->profile.settings.check);
     pmx_checker_set_opts(e->health_check, &e->profile.settings.check);
+    engine_refresh_snapshot(e);
     return PMX_OK;
 }
 
@@ -215,6 +230,58 @@ pmx_decision pmx_resolve_with_profile(const pmx_profile *pf,
 
 pmx_decision pmx_engine_resolve(pmx_engine *e, const pmx_conn_query *q) {
     return pmx_resolve_with_profile(e ? &e->profile : NULL, q);
+}
+
+/* Publish the current profile so other threads can resolve against it. */
+static void engine_refresh_snapshot(pmx_engine *e) {
+    if (e == NULL || e->snap_mutex == NULL) {
+        return;
+    }
+    pmx_mutex_lock(e->snap_mutex);
+    pmx_profile_copy(&e->snap, &e->profile);
+    pmx_mutex_unlock(e->snap_mutex);
+}
+
+void pmx_engine_decide(pmx_engine *e, const pmx_flow *flow, pmx_decision *out) {
+    if (out == NULL) {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    out->verdict = PMX_VERDICT_DIRECT;
+    out->target_kind = PMX_TARGET_NONE;
+    pmx_strlcpy(out->via_label, "\xE2\x80\x94", sizeof(out->via_label));
+    pmx_strlcpy(out->rule_name, "Default", sizeof(out->rule_name));
+    if (e == NULL || flow == NULL || e->snap_mutex == NULL) {
+        return;
+    }
+
+    pmx_conn_query q;
+    q.app_name = flow->app_name;
+    q.app_path = flow->app_path;
+    q.host = flow->dst_host;
+    q.port = flow->dst_port;
+
+    pmx_mutex_lock(e->snap_mutex);
+    *out = pmx_resolve_with_profile(&e->snap, &q);
+    pmx_mutex_unlock(e->snap_mutex);
+}
+
+/* Trampoline handed to backends via set_decide_cb. */
+static void engine_decide_cb(void *user, const pmx_flow *flow, pmx_decision *out) {
+    pmx_engine_decide((pmx_engine *)user, flow, out);
+}
+
+/* Attach both callbacks to a backend (set_decide_cb is optional). */
+static void engine_bind_backend(pmx_engine *e, pmx_backend *b) {
+    if (b == NULL) {
+        return;
+    }
+    if (b->set_flow_cb != NULL) {
+        b->set_flow_cb(b, engine_on_flow, e);
+    }
+    if (b->set_decide_cb != NULL) {
+        b->set_decide_cb(b, engine_decide_cb, e);
+    }
 }
 
 /* ---- event ring -------------------------------------------------------- */
@@ -305,6 +372,10 @@ pmx_status pmx_engine_start(pmx_engine *e) {
     cfg.demo_interval_ms = e->profile.settings.demo_interval_ms > 0
                                ? e->profile.settings.demo_interval_ms
                                : 1500;
+    /* Tie "what if we can't proxy yet" to the user's leak stance: anything but
+     * an explicit fail-open means block rather than leak direct. */
+    cfg.block_when_cannot_proxy =
+        (e->profile.lockdown.mode != PMX_LOCKDOWN_FAIL_OPEN);
 
     pmx_status st = e->backend->start(e->backend, &cfg);
     if (st != PMX_OK) {
@@ -349,6 +420,11 @@ void pmx_engine_pump(pmx_engine *e) {
     if (e == NULL) {
         return;
     }
+
+    /* 0) Publish the profile for backend threads that need inline verdicts.
+     *    Profiles are small, so copying once per frame is cheaper than trying
+     *    to track every in-place edit the GUI makes. */
+    engine_refresh_snapshot(e);
 
     /* 1) Resolve + record + enforce every queued flow. */
     flow_node *n;
@@ -430,7 +506,7 @@ pmx_status pmx_engine_set_backend(pmx_engine *e, pmx_backend *backend) {
         e->backend->destroy(e->backend);
     }
     e->backend = backend;
-    e->backend->set_flow_cb(e->backend, engine_on_flow, e);
+    engine_bind_backend(e, e->backend);
     pmx_strlcpy(e->status.backend_name, backend->name,
                 sizeof(e->status.backend_name));
     e->status.backend_real = backend->caps.real;

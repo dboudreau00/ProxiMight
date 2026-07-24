@@ -25,6 +25,7 @@ void pmx_backend_config_defaults(pmx_backend_config *cfg) {
     }
     cfg->demo_traffic = true;
     cfg->demo_interval_ms = 1500;
+    cfg->block_when_cannot_proxy = true; /* fail closed by default */
 }
 
 const char *pmx_verdict_str(pmx_verdict v) {

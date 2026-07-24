@@ -66,6 +66,14 @@ pmx_decision pmx_engine_resolve(pmx_engine *e, const pmx_conn_query *q);
 pmx_decision pmx_resolve_with_profile(const pmx_profile *pf,
                                       const pmx_conn_query *q);
 
+/*
+ * Thread-safe resolution for a flow, answered from the engine's snapshot of the
+ * profile. Safe to call from any thread — this is what a redirection backend
+ * uses to get an inline verdict. The snapshot is refreshed by pmx_engine_pump(),
+ * so edits made in the GUI take effect on the next pump (one frame).
+ */
+void pmx_engine_decide(pmx_engine *e, const pmx_flow *flow, pmx_decision *out);
+
 /* ---- lifecycle --------------------------------------------------------- */
 
 bool pmx_engine_is_running(pmx_engine *e);

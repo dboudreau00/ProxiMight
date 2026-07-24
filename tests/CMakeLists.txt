@@ -8,6 +8,8 @@ set(PMX_TESTS
     test_chain_failover
     test_procinfo
     test_socks_e2e
+    test_relay
+    test_decide_snapshot
 )
 
 foreach(t ${PMX_TESTS})

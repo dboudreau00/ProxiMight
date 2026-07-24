@@ -16,6 +16,7 @@ set(PMX_CORE_SOURCES
     pmx_json.c
     pmx_checker.c
     pmx_lockdown.c
+    pmx_relay.c
     pmx_engine.c
 )
 

@@ -27,6 +27,14 @@ void pmx_net_shutdown(void);
 pmx_status pmx_tcp_connect(const char *host, pmx_port port, int timeout_ms,
                            pmx_socket *out);
 
+/* Like pmx_tcp_connect, but binds the local end to `local_port` first
+ * (0 = let the OS choose). Useful when the caller must know the connection's
+ * source port up front — which is exactly how the redirect layer correlates a
+ * connection with the destination it recorded for it. */
+pmx_status pmx_tcp_connect_from(const char *host, pmx_port port,
+                                pmx_port local_port, int timeout_ms,
+                                pmx_socket *out);
+
 /* Send the whole buffer or fail. */
 pmx_status pmx_send_all(pmx_socket s, const void *buf, size_t len);
 
@@ -36,6 +44,22 @@ pmx_status pmx_recv_exact(pmx_socket s, void *buf, size_t len, int timeout_ms);
 /* Receive up to `cap` bytes; *received holds the count (may be < cap). */
 pmx_status pmx_recv_some(pmx_socket s, void *buf, size_t cap, size_t *received,
                          int timeout_ms);
+
+/* Listen on bind_host:port for TCP. port 0 picks an ephemeral port;
+ * *actual_port (optional) receives the port actually bound. */
+pmx_status pmx_tcp_listen(const char *bind_host, pmx_port port, pmx_socket *out,
+                          pmx_port *actual_port);
+
+/* Block until a client connects. *peer_port (optional) receives the client's
+ * source port — used to correlate a redirected connection with the destination
+ * the redirect layer recorded for it. Returns PMX_ERR_NET once the listener is
+ * closed, which is how the accept loop is unblocked on shutdown. */
+pmx_status pmx_tcp_accept(pmx_socket listener, pmx_socket *out,
+                          pmx_port *peer_port);
+
+/* Wait until either socket is readable. Returns a bitmask (1 = a, 2 = b),
+ * 0 on timeout, -1 on error. */
+int pmx_wait_two(pmx_socket a, pmx_socket b, int timeout_ms);
 
 void pmx_socket_close(pmx_socket s);
 

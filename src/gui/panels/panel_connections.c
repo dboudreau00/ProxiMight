@@ -124,7 +124,12 @@ static void tab_log(gui_app *app) {
 }
 
 void panel_connections(gui_app *app) {
-    if (gui_card_begin("##connscard", 0)) {
+    /* This card must FILL the remaining height, not auto-size: the scrolling
+     * table inside sizes itself from the space left over, and an auto-resizing
+     * parent would collapse it to nothing (rows clipped away). */
+    float availw = 0, availh = 0;
+    guix_content_avail(&availw, &availh);
+    if (gui_card_begin("##connscard", availh > 0 ? availh : 0)) {
         gui_section_header(GUI_ICON_ROUTE, "Connections & log", NULL);
         gui_vspace(6.0f * guix_dpi_scale());
         if (igBeginTabBar("##conntabs", 0)) {

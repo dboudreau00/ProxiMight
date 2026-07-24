@@ -53,25 +53,43 @@ runs, and is exercised by the app or a test.
   a TLS library.
 - **Credentials are stored in plaintext** in the profile. See `PRIVACY-SECURITY.md`.
 
-## 🔜 Phase 1b — Windows enforcement (block + proxy)
+## ✅ Landed in Phase 1b
 
-Observation landed; enforcement is what's left. Two concrete pieces:
+- **Thread-safe decision path.** `pmx_engine_decide()` answers from a snapshot
+  of the profile republished each pump, so a backend can get an inline verdict
+  from its own thread while the live profile stays lock-free. Backends bind it
+  via the optional `set_decide_cb`. Semantics tested in
+  `test_decide_snapshot.c`.
+- **Real blocking on Windows.** The WinDivert handle is no longer sniff-only:
+  `DIRECT` connections are re-injected and `BLOCK` connections are dropped, so
+  per-app blocking genuinely works. `caps.can_block` is now true.
+- **Fail-closed by default when we can't proxy.** A `PROXY` verdict can't be
+  honoured until redirection lands, so rather than leak the connection out
+  unproxied, it is blocked. `cfg.block_when_cannot_proxy` (derived from the
+  lockdown mode) lets you opt into allow-direct instead — leaky, but explicit.
+- **The relay** (`pmx_relay`): a local SOCKSifier that takes a registered
+  (source port → destination, proxy) mapping, performs the proxy handshake and
+  splices bytes. Driver-independent and proven end-to-end in `test_relay.c`,
+  including that it drops unregistered connections instead of acting as an open
+  proxy.
+- New socket primitives (`pmx_tcp_listen/accept/connect_from`, `pmx_wait_two`)
+  so the relay and the test harness are portable C.
 
-1. **A synchronous decision path.** Today the engine resolves flows on its pump
-   thread, which is what keeps the profile lock-free. To allow/deny a connect
-   inline, the backend must get a verdict from *its own* thread — add a `decide`
-   callback to `pmx_backend` that the engine services from a mutex-guarded
-   snapshot of the rules (refreshed when the profile changes).
-2. **Enforcement itself.**
-   - `BLOCK` — open the SOCKET-layer handle without `WINDIVERT_FLAG_SNIFF` and
-     simply don't re-send the connect event.
-   - `PROXY` — a second handle at `WINDIVERT_LAYER_NETWORK` that NATs matched
-     connections to a local relay (rewrite dst → `127.0.0.1:relay_port`, keep a
-     map keyed by source port, recompute checksums with
-     `WinDivertHelperCalcChecksums`, rewrite the return path). The relay then
-     runs `pmx_proxy_handshake()` to the chosen proxy/chain and splices bytes.
+## 🔜 Phase 1c — the packet rewrite (last mile)
 
-Then flip `caps.can_block` / `caps.real` to true and the "simulated" banner goes
+Everything for proxying now exists except the NAT itself. What remains is a
+second handle at `WINDIVERT_LAYER_NETWORK` that:
+
+1. on the outbound SYN of a flow the engine said to `PROXY`, calls
+   `pmx_relay_register(relay, src_port, real_host, real_port, &proxy)`;
+2. rewrites the destination to `127.0.0.1:<relay port>` and recomputes checksums
+   with `WinDivertHelperCalcChecksums()`;
+3. rewrites the reverse path so replies appear to come from the original
+   destination, keyed by source port.
+
+That rewrite is the one piece that cannot be verified without the driver and a
+live machine, so it is deliberately not written blind. Once it lands,
+`caps.real` flips to true and the "not redirecting real traffic" banner goes
 away.
 
 ## 🔜 Phase 2 — Windows kill-switch (WFP)

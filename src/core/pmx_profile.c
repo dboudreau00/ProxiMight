@@ -59,6 +59,48 @@ void pmx_profile_free(pmx_profile *pf) {
     memset(pf, 0, sizeof(*pf));
 }
 
+pmx_status pmx_profile_copy(pmx_profile *dst, const pmx_profile *src) {
+    if (dst == NULL || src == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    if (dst == src) {
+        return PMX_OK;
+    }
+
+#define PMX_COPY_ARRAY(field, count_field, cap_field, type)                     \
+    do {                                                                        \
+        if (src->count_field > dst->cap_field) {                                \
+            size_t nc = dst->cap_field ? dst->cap_field : 8u;                   \
+            while (nc < src->count_field) {                                     \
+                nc *= 2u;                                                       \
+            }                                                                   \
+            type *np = (type *)realloc(dst->field, nc * sizeof(type));          \
+            if (np == NULL) {                                                   \
+                return PMX_ERR_NO_MEMORY;                                       \
+            }                                                                   \
+            dst->field = np;                                                    \
+            dst->cap_field = nc;                                                \
+        }                                                                       \
+        if (src->count_field > 0) {                                             \
+            memcpy(dst->field, src->field, src->count_field * sizeof(type));    \
+        }                                                                       \
+        dst->count_field = src->count_field;                                    \
+    } while (0)
+
+    PMX_COPY_ARRAY(proxies, proxy_count, proxy_cap, pmx_proxy);
+    PMX_COPY_ARRAY(rules, rule_count, rule_cap, pmx_rule);
+    PMX_COPY_ARRAY(chains, chain_count, chain_cap, pmx_chain);
+#undef PMX_COPY_ARRAY
+
+    pmx_strlcpy(dst->label, src->label, sizeof(dst->label));
+    pmx_strlcpy(dst->path, src->path, sizeof(dst->path));
+    dst->default_rule = src->default_rule;
+    dst->lockdown = src->lockdown;
+    dst->settings = src->settings;
+    dst->next_id = src->next_id;
+    return PMX_OK;
+}
+
 pmx_id pmx_profile_next_id(pmx_profile *pf) {
     if (pf == NULL) {
         return PMX_ID_NONE;

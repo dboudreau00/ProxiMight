@@ -103,6 +103,12 @@ static pmx_status wait_ready(pmx_socket s, bool for_write, int timeout_ms) {
 
 pmx_status pmx_tcp_connect(const char *host, pmx_port port, int timeout_ms,
                            pmx_socket *out) {
+    return pmx_tcp_connect_from(host, port, 0, timeout_ms, out);
+}
+
+pmx_status pmx_tcp_connect_from(const char *host, pmx_port port,
+                                pmx_port local_port, int timeout_ms,
+                                pmx_socket *out) {
     if (host == NULL || out == NULL) {
         return PMX_ERR_INVALID_ARG;
     }
@@ -128,6 +134,19 @@ pmx_status pmx_tcp_connect(const char *host, pmx_port port, int timeout_ms,
             (pmx_socket)socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (s == PMX_INVALID_SOCKET) {
             continue;
+        }
+        if (local_port != 0 && ai->ai_family == AF_INET) {
+            struct sockaddr_in la;
+            memset(&la, 0, sizeof(la));
+            la.sin_family = AF_INET;
+            la.sin_addr.s_addr = htonl(INADDR_ANY);
+            la.sin_port = htons(local_port);
+            if (bind((SOCKET_CAST)s, (struct sockaddr *)&la, (pmx_socklen)sizeof(la)) !=
+                0) {
+                pmx_closesocket((SOCKET_CAST)s);
+                result = PMX_ERR_NET;
+                continue;
+            }
         }
         set_nonblocking(s, true);
 
@@ -217,6 +236,107 @@ pmx_status pmx_recv_some(pmx_socket s, void *buf, size_t cap, size_t *received,
         *received = (size_t)n;
     }
     return PMX_OK;
+}
+
+pmx_status pmx_tcp_listen(const char *bind_host, pmx_port port, pmx_socket *out,
+                          pmx_port *actual_port) {
+    if (out == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    *out = PMX_INVALID_SOCKET;
+
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    hints.ai_flags = AI_PASSIVE;
+
+    struct addrinfo *res = NULL;
+    const char *host = (bind_host != NULL && bind_host[0] != '\0') ? bind_host
+                                                                   : "127.0.0.1";
+    if (getaddrinfo(host, port_str, &hints, &res) != 0 || res == NULL) {
+        return PMX_ERR_DNS;
+    }
+
+    pmx_socket s = (pmx_socket)socket(res->ai_family, res->ai_socktype,
+                                      res->ai_protocol);
+    if (s == PMX_INVALID_SOCKET) {
+        freeaddrinfo(res);
+        return PMX_ERR_NET;
+    }
+    if (bind((SOCKET_CAST)s, res->ai_addr, (pmx_socklen)res->ai_addrlen) != 0) {
+        freeaddrinfo(res);
+        pmx_closesocket((SOCKET_CAST)s);
+        return PMX_ERR_NET;
+    }
+    freeaddrinfo(res);
+
+    if (listen((SOCKET_CAST)s, 16) != 0) {
+        pmx_closesocket((SOCKET_CAST)s);
+        return PMX_ERR_NET;
+    }
+    if (actual_port != NULL) {
+        struct sockaddr_in a;
+        pmx_socklen al = (pmx_socklen)sizeof(a);
+        memset(&a, 0, sizeof(a));
+        if (getsockname((SOCKET_CAST)s, (struct sockaddr *)&a, &al) == 0) {
+            *actual_port = (pmx_port)ntohs(a.sin_port);
+        } else {
+            *actual_port = port;
+        }
+    }
+    *out = s;
+    return PMX_OK;
+}
+
+pmx_status pmx_tcp_accept(pmx_socket listener, pmx_socket *out,
+                          pmx_port *peer_port) {
+    if (out == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    struct sockaddr_in a;
+    pmx_socklen al = (pmx_socklen)sizeof(a);
+    memset(&a, 0, sizeof(a));
+    pmx_socket c =
+        (pmx_socket)accept((SOCKET_CAST)listener, (struct sockaddr *)&a, &al);
+    if (c == PMX_INVALID_SOCKET) {
+        return PMX_ERR_NET;
+    }
+    if (peer_port != NULL) {
+        *peer_port = (pmx_port)ntohs(a.sin_port);
+    }
+    *out = c;
+    return PMX_OK;
+}
+
+int pmx_wait_two(pmx_socket a, pmx_socket b, int timeout_ms) {
+    fd_set r;
+    FD_ZERO(&r);
+    FD_SET((SOCKET_CAST)a, &r);
+    FD_SET((SOCKET_CAST)b, &r);
+    struct timeval tv;
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    int nfds = (int)((a > b ? a : b) + 1);
+    int n = select(nfds, &r, NULL, NULL, &tv);
+    if (n == 0) {
+        return 0;
+    }
+    if (n < 0) {
+        return -1;
+    }
+    int mask = 0;
+    if (FD_ISSET((SOCKET_CAST)a, &r)) {
+        mask |= 1;
+    }
+    if (FD_ISSET((SOCKET_CAST)b, &r)) {
+        mask |= 2;
+    }
+    return mask;
 }
 
 void pmx_socket_close(pmx_socket s) {

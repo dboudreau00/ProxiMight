@@ -20,6 +20,8 @@
 #include "proximight/pmx_chain.h"
 #include "proximight/pmx_profile.h"
 #include "proximight/pmx_checker.h"
+#include "proximight/pmx_procinfo.h"
+#include "proximight/pmx_relay.h"
 #include "proximight/pmx_backend.h"
 #include "proximight/pmx_lockdown.h"
 #include "proximight/pmx_engine.h"

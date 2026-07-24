@@ -65,6 +65,13 @@ proximight.exe --panel=settings
 Valid names: `dashboard`, `proxies`, `rules`, `chains`, `connections`,
 `checker`, `lockdown`, `settings`.
 
+Start the engine immediately (handy for watching the pipeline run without
+clicking, e.g. for screenshots or a smoke test):
+
+```bash
+proximight.exe --panel=connections --autostart
+```
+
 ## What gets built
 
 - `proximight_core` — static engine library.
