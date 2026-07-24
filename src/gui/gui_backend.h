@@ -30,6 +30,11 @@ void guix_begin_frame(void);
 /* Render the frame, clearing to the given background color, then present. */
 void guix_end_frame(float bg_r, float bg_g, float bg_b);
 
+/* Native "open file" dialog. Returns false if cancelled or unavailable.
+ * `patterns` is a semicolon list like "*.ovpn;*.conf". */
+bool guix_open_file_dialog(const char *title, const char *filter_label,
+                           const char *patterns, char *out, size_t cap);
+
 float guix_dpi_scale(void);  /* content scale of the primary monitor */
 double guix_time(void);      /* seconds since start (for animation)  */
 

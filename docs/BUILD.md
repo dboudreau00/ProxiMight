@@ -72,6 +72,10 @@ clicking, e.g. for screenshots or a smoke test):
 proximight.exe --panel=connections --autostart
 ```
 
+Other flags: `--import-vpn=<path>` imports an `.ovpn`/`.conf` at startup,
+`--trace=<host>` kicks off a network-path scan, and `--backend=platform`
+switches to the real WinDivert backend (needs Administrator).
+
 ## What gets built
 
 - `proximight_core` — static engine library.

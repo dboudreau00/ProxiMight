@@ -43,6 +43,7 @@ set(PMX_GUI_C_SOURCES
     panels/panel_proxies.c
     panels/panel_rules.c
     panels/panel_chains.c
+    panels/panel_vpn.c
     panels/panel_connections.c
     panels/panel_checker.c
     panels/panel_lockdown.c
@@ -78,7 +79,7 @@ if(WIN32)
     set_target_properties(proximight PROPERTIES
         WIN32_EXECUTABLE $<CONFIG:RelWithDebInfo,Release>
     )
-    target_link_libraries(proximight PRIVATE dwmapi)  # dark title bar on Win10+
+    target_link_libraries(proximight PRIVATE dwmapi comdlg32) # title bar + file dialog
 endif()
 
 if(APPLE)

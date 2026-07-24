@@ -18,6 +18,7 @@ typedef enum gui_nav {
     GUI_NAV_PROXIES,
     GUI_NAV_RULES,
     GUI_NAV_CHAINS,
+    GUI_NAV_VPN,
     GUI_NAV_CONNECTIONS,
     GUI_NAV_CHECKER,
     GUI_NAV_LOCKDOWN,
@@ -40,6 +41,13 @@ typedef struct gui_app {
 
     pmx_id sel_proxy;
     pmx_id sel_chain;
+    pmx_id sel_vpn;
+
+    /* Network-path (MTR) scan owned by the checker panel. */
+    struct pmx_mtr_job *mtr_job;
+    pmx_mtr_result mtr_result;
+    bool mtr_have_result;
+    char mtr_target[PMX_MAX_HOST];
 
     /* Latest check result per (proxy_id, hop_index). */
     pmx_check_result checks[128];
@@ -90,11 +98,15 @@ const pmx_check_result *gui_app_find_check(gui_app *app, pmx_id proxy_id,
 /* Ask to delete something (opens the confirm modal). */
 void gui_app_request_delete(gui_app *app, int kind, pmx_id id, const char *label);
 
+/* Start an async MTR scan of `host` and switch to the checker panel. */
+void gui_app_start_path_scan(gui_app *app, const char *host);
+
 /* ---- panels (one per nav section) ------------------------------------- */
 void panel_dashboard(gui_app *app);
 void panel_proxies(gui_app *app);
 void panel_rules(gui_app *app);
 void panel_chains(gui_app *app);
+void panel_vpn(gui_app *app);
 void panel_connections(gui_app *app);
 void panel_checker(gui_app *app);
 void panel_lockdown(gui_app *app);

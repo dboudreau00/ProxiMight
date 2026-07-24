@@ -42,6 +42,11 @@ const char *pmx_lockdown_mode_str(pmx_lockdown_mode m);
 
 /* ---- firewall backend (pluggable enforcement) -------------------------- */
 
+/* Room for the active proxies, every hop of a chain, and the VPN endpoints —
+ * the tunnel's own endpoint MUST stay reachable or arming lockdown would block
+ * the handshake that brings it up. */
+#define PMX_MAX_ALLOWLIST 32
+
 typedef struct pmx_fw_endpoint {
     char host[PMX_MAX_HOST];
     pmx_port port;

@@ -47,6 +47,7 @@ void pmx_profile_clear(pmx_profile *pf) {
     pf->proxy_count = 0;
     pf->rule_count = 0;
     pf->chain_count = 0;
+    pf->vpn_count = 0;
 }
 
 void pmx_profile_free(pmx_profile *pf) {
@@ -56,6 +57,7 @@ void pmx_profile_free(pmx_profile *pf) {
     free(pf->proxies);
     free(pf->rules);
     free(pf->chains);
+    free(pf->vpns);
     memset(pf, 0, sizeof(*pf));
 }
 
@@ -90,6 +92,7 @@ pmx_status pmx_profile_copy(pmx_profile *dst, const pmx_profile *src) {
     PMX_COPY_ARRAY(proxies, proxy_count, proxy_cap, pmx_proxy);
     PMX_COPY_ARRAY(rules, rule_count, rule_cap, pmx_rule);
     PMX_COPY_ARRAY(chains, chain_count, chain_cap, pmx_chain);
+    PMX_COPY_ARRAY(vpns, vpn_count, vpn_cap, pmx_vpn);
 #undef PMX_COPY_ARRAY
 
     pmx_strlcpy(dst->label, src->label, sizeof(dst->label));
@@ -320,6 +323,78 @@ pmx_status pmx_profile_remove_chain(pmx_profile *pf, pmx_id id) {
     return PMX_ERR_NOT_FOUND;
 }
 
+/* --------------------------------------------------------------------- VPNs */
+
+static pmx_vpn *append_vpn(pmx_profile *pf) {
+    PMX_GROW(&pf->vpns, &pf->vpn_cap, pf->vpn_count, pmx_vpn);
+    pmx_vpn *v = &pf->vpns[pf->vpn_count++];
+    memset(v, 0, sizeof(*v));
+    return v;
+}
+
+pmx_vpn *pmx_profile_add_vpn(pmx_profile *pf) {
+    if (pf == NULL) {
+        return NULL;
+    }
+    pmx_vpn *v = append_vpn(pf);
+    if (v == NULL) {
+        return NULL;
+    }
+    pmx_vpn_init(v);
+    v->id = pmx_profile_next_id(pf);
+    return v;
+}
+
+pmx_vpn *pmx_profile_find_vpn(pmx_profile *pf, pmx_id id) {
+    if (pf == NULL) {
+        return NULL;
+    }
+    for (size_t i = 0; i < pf->vpn_count; i++) {
+        if (pf->vpns[i].id == id) {
+            return &pf->vpns[i];
+        }
+    }
+    return NULL;
+}
+
+pmx_status pmx_profile_remove_vpn(pmx_profile *pf, pmx_id id) {
+    if (pf == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    for (size_t i = 0; i < pf->vpn_count; i++) {
+        if (pf->vpns[i].id == id) {
+            for (size_t j = i; j + 1 < pf->vpn_count; j++) {
+                pf->vpns[j] = pf->vpns[j + 1];
+            }
+            pf->vpn_count--;
+            return PMX_OK;
+        }
+    }
+    return PMX_ERR_NOT_FOUND;
+}
+
+pmx_status pmx_profile_import_vpn(pmx_profile *pf, const char *path,
+                                  pmx_vpn **out) {
+    if (pf == NULL || path == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    pmx_vpn parsed;
+    pmx_status st = pmx_vpn_load_file(path, &parsed);
+    if (st != PMX_OK) {
+        return st;
+    }
+    pmx_vpn *v = append_vpn(pf);
+    if (v == NULL) {
+        return PMX_ERR_NO_MEMORY;
+    }
+    *v = parsed;
+    v->id = pmx_profile_next_id(pf);
+    if (out != NULL) {
+        *out = v;
+    }
+    return PMX_OK;
+}
+
 /* ------------------------------------------------------------------ helpers */
 
 void pmx_profile_target_label(const pmx_profile *pf, pmx_target_kind kind,
@@ -496,6 +571,7 @@ pmx_status pmx_profile_to_json(const pmx_profile *pf, char **out) {
     cJSON_AddNumberToObject(ck, "timeout_ms", pf->settings.check.timeout_ms);
     cJSON_AddBoolToObject(ck, "measure_egress_ip",
                           pf->settings.check.measure_egress_ip);
+    cJSON_AddBoolToObject(ck, "measure_ping", pf->settings.check.measure_ping);
     cJSON_AddStringToObject(ck, "egress_service", pf->settings.check.egress_service);
     cJSON_AddStringToObject(ck, "egress_path", pf->settings.check.egress_path);
 
@@ -549,6 +625,42 @@ pmx_status pmx_profile_to_json(const pmx_profile *pf, char **out) {
         cJSON_AddItemToArray(carr, o);
     }
 
+    /* vpns — non-secret metadata only. The tunnel's keys stay in the original
+     * config file on disk; see the secrets policy in pmx_vpn.h. */
+    cJSON *varr = cJSON_AddArrayToObject(root, "vpns");
+    for (size_t i = 0; i < pf->vpn_count; i++) {
+        const pmx_vpn *v = &pf->vpns[i];
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddNumberToObject(o, "id", (double)v->id);
+        cJSON_AddStringToObject(o, "label", v->label);
+        cJSON_AddNumberToObject(o, "kind", (double)v->kind);
+        cJSON_AddBoolToObject(o, "enabled", v->enabled);
+        pmx_json_add_str_if(o, "config_path", v->config_path);
+        pmx_json_add_str_if(o, "dns", v->dns);
+        cJSON_AddNumberToObject(o, "mtu", v->mtu);
+        pmx_json_add_str_if(o, "address", v->address);
+        pmx_json_add_str_if(o, "allowed_ips", v->allowed_ips);
+        pmx_json_add_str_if(o, "peer_public_key", v->peer_public_key);
+        cJSON_AddNumberToObject(o, "keepalive", v->persistent_keepalive);
+        pmx_json_add_str_if(o, "cipher", v->cipher);
+        pmx_json_add_str_if(o, "auth", v->auth_digest);
+        pmx_json_add_str_if(o, "dev", v->dev);
+        cJSON_AddBoolToObject(o, "has_private_key", v->has_private_key);
+        cJSON_AddBoolToObject(o, "has_preshared_key", v->has_preshared_key);
+        cJSON_AddBoolToObject(o, "has_inline_secrets", v->has_inline_secrets);
+        cJSON_AddBoolToObject(o, "requires_user_pass", v->requires_user_pass);
+        cJSON_AddBoolToObject(o, "full_tunnel", v->full_tunnel);
+        cJSON *eps = cJSON_AddArrayToObject(o, "endpoints");
+        for (size_t j = 0; j < v->endpoint_count; j++) {
+            cJSON *e = cJSON_CreateObject();
+            cJSON_AddStringToObject(e, "host", v->endpoints[j].host);
+            cJSON_AddNumberToObject(e, "port", v->endpoints[j].port);
+            cJSON_AddBoolToObject(e, "udp", v->endpoints[j].udp);
+            cJSON_AddItemToArray(eps, e);
+        }
+        cJSON_AddItemToArray(varr, o);
+    }
+
     /* rules + default rule */
     cJSON *rarr = cJSON_AddArrayToObject(root, "rules");
     for (size_t i = 0; i < pf->rule_count; i++) {
@@ -600,6 +712,7 @@ pmx_status pmx_profile_from_json(pmx_profile *pf, const char *json) {
             pf->settings.check.timeout_ms = pmx_json_int(ck, "timeout_ms", 5000);
             pf->settings.check.measure_egress_ip =
                 pmx_json_bool(ck, "measure_egress_ip", false);
+            pf->settings.check.measure_ping = pmx_json_bool(ck, "measure_ping", true);
             pmx_json_str_into(ck, "egress_service",
                               pf->settings.check.egress_service,
                               sizeof(pf->settings.check.egress_service), "");
@@ -667,6 +780,54 @@ pmx_status pmx_profile_from_json(pmx_profile *pf, const char *json) {
                     if (cJSON_IsNumber(hv) && c->hop_count < PMX_MAX_CHAIN_HOPS) {
                         c->hops[c->hop_count++] = (pmx_id)hv->valuedouble;
                     }
+                }
+            }
+        }
+    }
+
+    const cJSON *varr = cJSON_GetObjectItemCaseSensitive(root, "vpns");
+    if (cJSON_IsArray(varr)) {
+        const cJSON *o = NULL;
+        cJSON_ArrayForEach(o, varr) {
+            pmx_vpn *v = append_vpn(pf);
+            if (v == NULL) {
+                break;
+            }
+            pmx_vpn_init(v);
+            v->id = (pmx_id)pmx_json_int(o, "id", 0);
+            pmx_json_str_into(o, "label", v->label, sizeof(v->label), "VPN");
+            v->kind = (pmx_vpn_kind)pmx_json_int(o, "kind", PMX_VPN_WIREGUARD);
+            v->enabled = pmx_json_bool(o, "enabled", true);
+            pmx_json_str_into(o, "config_path", v->config_path,
+                              sizeof(v->config_path), "");
+            pmx_json_str_into(o, "dns", v->dns, sizeof(v->dns), "");
+            v->mtu = pmx_json_int(o, "mtu", 0);
+            pmx_json_str_into(o, "address", v->address, sizeof(v->address), "");
+            pmx_json_str_into(o, "allowed_ips", v->allowed_ips,
+                              sizeof(v->allowed_ips), "");
+            pmx_json_str_into(o, "peer_public_key", v->peer_public_key,
+                              sizeof(v->peer_public_key), "");
+            v->persistent_keepalive = pmx_json_int(o, "keepalive", 0);
+            pmx_json_str_into(o, "cipher", v->cipher, sizeof(v->cipher), "");
+            pmx_json_str_into(o, "auth", v->auth_digest, sizeof(v->auth_digest), "");
+            pmx_json_str_into(o, "dev", v->dev, sizeof(v->dev), "");
+            v->has_private_key = pmx_json_bool(o, "has_private_key", false);
+            v->has_preshared_key = pmx_json_bool(o, "has_preshared_key", false);
+            v->has_inline_secrets = pmx_json_bool(o, "has_inline_secrets", false);
+            v->requires_user_pass = pmx_json_bool(o, "requires_user_pass", false);
+            v->full_tunnel = pmx_json_bool(o, "full_tunnel", false);
+            const cJSON *eps = cJSON_GetObjectItemCaseSensitive(o, "endpoints");
+            if (cJSON_IsArray(eps)) {
+                const cJSON *e = NULL;
+                cJSON_ArrayForEach(e, eps) {
+                    if (v->endpoint_count >= PMX_MAX_VPN_ENDPOINTS) {
+                        break;
+                    }
+                    pmx_vpn_endpoint *ep = &v->endpoints[v->endpoint_count++];
+                    memset(ep, 0, sizeof(*ep));
+                    pmx_json_str_into(e, "host", ep->host, sizeof(ep->host), "");
+                    ep->port = (pmx_port)pmx_json_int(e, "port", 0);
+                    ep->udp = pmx_json_bool(e, "udp", true);
                 }
             }
         }

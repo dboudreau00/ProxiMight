@@ -26,8 +26,14 @@ write **per profile**.
   `Proxy` / `Direct` / `Block`. Ordered, first-match-wins, with a Default rule.
 - **Proxy chains** — route through several proxies in sequence, or set up a
   **redundancy chain** that fails over to a backup when a hop dies.
-- **Proxy checker** — reachability, handshake, latency, and optional egress-IP
-  for every proxy and every hop of a chain.
+- **Proxy checker** — reachability, handshake, latency, ICMP ping, and optional
+  egress-IP for every proxy and every hop of a chain.
+- **Network path (MTR)** — traceroute with per-hop loss / best / avg / worst, so
+  you can see *where* a route degrades. No admin required.
+- **VPN tunnels** — import OpenVPN (`.ovpn`) and WireGuard (`.conf`) configs as
+  the overarching tunnel your proxy rules ride inside. ProxiMight reads them to
+  allowlist the tunnel endpoint in lockdown and to trace the path to it; it
+  never copies your tunnel keys.
 - **Lockdown (kill-switch)** — a fail-closed firewall posture: if the active
   proxy is unreachable, all other egress is blocked so traffic can't leak
   direct. Policy is per-profile: *fail closed* / *fail to backup* / *fail open*.

@@ -34,6 +34,37 @@ with anything real.
    IPv6-block flags, but they are only meaningful once a real firewall backend
    is wired in.
 
+## VPN configs — a deliberate exception to the plaintext problem
+
+Proxy passwords are stored in the profile in cleartext (issue 1 above). VPN
+configs are **not** treated that way, because they carry far more dangerous
+material — a WireGuard `PrivateKey` or an OpenVPN inline `<key>` is the whole
+identity of the tunnel.
+
+So `pmx_vpn` records only that a secret is **present** (`has_private_key`,
+`has_preshared_key`, `has_inline_secrets`) plus non-secret metadata (endpoints,
+AllowedIPs, cipher, MTU). The key material is never copied into memory or into
+`profile.pmxprofile`; the original config file stays where you put it, and its
+path is what gets handed to the OpenVPN/WireGuard client. `test_vpn` scans the
+raw bytes of the parsed struct to prove no secret leaked into it.
+
+**If you extend the VPN model, do not add a field that holds key material.**
+That would turn a known wart into a serious problem.
+
+A related hazard the parser handles: text inside an inline `<ca>`/`<key>` block
+is never interpreted as configuration. A certificate body containing the line
+`remote evil.example.com 1234` must not add a tunnel endpoint — that would be
+config injection with real consequences (traffic sent somewhere you never
+chose). There is a test for exactly that.
+
+## Network path diagnostics leak differently
+
+ICMP ping and the MTR path scan go out **from this machine, unproxied** — they
+cannot travel through a SOCKS/HTTP proxy. They reveal your IP to the target and
+to every router on the way, exactly like the system `ping`/`tracert`. The UI
+says so, so a clean-looking hop list is never mistaken for proof that your
+proxied traffic is private.
+
 ## Secrets handling in code
 
 - Passwords are **never written to the log**. The logger takes formatted lines;

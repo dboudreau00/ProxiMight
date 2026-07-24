@@ -27,6 +27,8 @@ src/core/    Portable C engine (no UI, no platform-UI deps)
   pmx_checker.c     sync + threaded async proxy health checks
   pmx_lockdown.c    kill-switch state machine + stub firewall
   pmx_procinfo.c    connection -> owning PID -> image name (Windows)
+  pmx_netpath.c     ICMP ping + MTR-style per-hop path analysis
+  pmx_vpn.c         OpenVPN/WireGuard config ingestion (never stores secrets)
   pmx_relay.c       local SOCKSifier that carries redirected connections
   pmx_net.c         cross-platform blocking sockets + monotonic clock
   pmx_thread.c      Win32/pthread threads, mutex, condvar

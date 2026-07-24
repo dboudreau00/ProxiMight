@@ -1,0 +1,248 @@
+#include "gui_app.h"
+#include "gui_widgets.h"
+#include "gui_backend.h"
+#include "gui_icons.h"
+#include "gui_imgui.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static bool vpn_row(gui_app *app, const pmx_vpn *v) {
+    const gui_theme *t = &app->theme;
+    const float s = guix_dpi_scale();
+    float availw = 0;
+    guix_content_avail(&availw, NULL);
+    float h = 48.0f * s;
+    float x0 = 0, y0 = 0;
+    guix_cursor_screen(&x0, &y0);
+    char id[48];
+    snprintf(id, sizeof(id), "##vpnrow%llu", (unsigned long long)v->id);
+    bool pressed = igInvisibleButton(id, v2(availw, h), 0);
+    bool hovered = igIsItemHovered(0);
+    bool selected = (app->sel_vpn == v->id);
+
+    unsigned bg = selected ? gui_theme_u32a(t->accent, t->dark ? 0.18f : 0.12f)
+                           : (hovered ? gui_theme_u32(t->surface2) : 0);
+    if ((bg >> 24) != 0) {
+        guix_draw_rect_filled(x0, y0, x0 + availw, y0 + h, bg, 8 * s);
+    }
+    if (selected) {
+        guix_draw_rect_filled(x0, y0 + 8 * s, x0 + 3 * s, y0 + h - 8 * s,
+                              gui_theme_u32(t->accent), 2 * s);
+    }
+    gui_icon(GUI_ICON_LOCK, x0 + 12 * s, y0 + (h - 22 * s) * 0.5f, 22 * s,
+             gui_theme_u32(v->enabled ? (selected ? t->accent : t->text_dim)
+                                      : t->text_faint));
+    guix_draw_text(x0 + 42 * s, y0 + 8 * s, gui_theme_u32(t->text), v->label);
+
+    char sub[320];
+    if (v->endpoint_count > 0) {
+        snprintf(sub, sizeof(sub), "%s  •  %s:%u%s", pmx_vpn_kind_str(v->kind),
+                 v->endpoints[0].host, (unsigned)v->endpoints[0].port,
+                 v->full_tunnel ? "  •  full tunnel" : "");
+    } else {
+        snprintf(sub, sizeof(sub), "%s  •  no endpoint", pmx_vpn_kind_str(v->kind));
+    }
+    guix_draw_text(x0 + 42 * s, y0 + h - 20 * s, gui_theme_u32(t->text_dim), sub);
+    return pressed;
+}
+
+static void kv_row(const gui_theme *t, const char *k, const char *v) {
+    if (v == NULL || v[0] == '\0') {
+        return;
+    }
+    gui_field_label(k);
+    igPushStyleColor_Vec4(ImGuiCol_Text, v4(t->text[0], t->text[1], t->text[2], 1));
+    igTextWrapped("%s", v);
+    igPopStyleColor(1);
+}
+
+static void vpn_editor(gui_app *app, pmx_vpn *v) {
+    const gui_theme *t = &app->theme;
+    const float s = guix_dpi_scale();
+
+    gui_section_header(GUI_ICON_LOCK, v->label[0] ? v->label : "VPN",
+                       pmx_vpn_kind_str(v->kind));
+    gui_vspace(8 * s);
+
+    gui_field_label("Label");
+    gui_input_text("##vpnlabel", "Tunnel name", v->label, sizeof(v->label), false);
+    gui_vspace(6 * s);
+
+    igTextUnformatted("Enabled", NULL);
+    igSameLine(0, 10 * s);
+    gui_toggle("##vpnen", &v->enabled);
+    igSameLine(0, 16 * s);
+    if (v->full_tunnel) {
+        gui_badge("full tunnel", gui_theme_u32a(t->accent, 0.18f),
+                  gui_theme_u32(t->accent));
+    } else {
+        gui_badge("split tunnel", gui_theme_u32a(t->warn, 0.18f),
+                  gui_theme_u32(t->warn));
+    }
+    gui_vspace(10 * s);
+
+    /* Endpoints. */
+    gui_field_label("Endpoints (allowlisted by lockdown so the tunnel can come up)");
+    if (igBeginTable("##vpneps", 3,
+                     ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                         ImGuiTableFlags_SizingStretchProp,
+                     v2(0, 0), 0)) {
+        igTableSetupColumn("Host", ImGuiTableColumnFlags_WidthStretch, 0.6f, 0);
+        igTableSetupColumn("Port", ImGuiTableColumnFlags_WidthFixed, 70 * s, 0);
+        igTableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 110 * s, 0);
+        igTableHeadersRow();
+        for (size_t i = 0; i < v->endpoint_count; i++) {
+            igTableNextRow(0, 0);
+            igPushID_Int((int)i + 1);
+            igTableSetColumnIndex(0);
+            igTextUnformatted(v->endpoints[i].host, NULL);
+            igTableSetColumnIndex(1);
+            char pb[32];
+            snprintf(pb, sizeof(pb), "%u/%s", (unsigned)v->endpoints[i].port,
+                     v->endpoints[i].udp ? "udp" : "tcp");
+            igTextUnformatted(pb, NULL);
+            igTableSetColumnIndex(2);
+            if (gui_secondary_button("Trace path", GUI_ICON_ROUTE)) {
+                gui_app_start_path_scan(app, v->endpoints[i].host);
+            }
+            igPopID();
+        }
+        igEndTable();
+    }
+    gui_vspace(10 * s);
+
+    /* Parsed details. */
+    kv_row(t, "Config file", v->config_path);
+    if (v->kind == PMX_VPN_WIREGUARD) {
+        kv_row(t, "Interface address", v->address);
+        kv_row(t, "AllowedIPs", v->allowed_ips);
+        kv_row(t, "Peer public key", v->peer_public_key);
+    } else {
+        kv_row(t, "Device", v->dev);
+        kv_row(t, "Cipher", v->cipher);
+        kv_row(t, "Auth digest", v->auth_digest);
+    }
+    kv_row(t, "DNS", v->dns);
+    if (v->mtu > 0) {
+        char mb[32];
+        snprintf(mb, sizeof(mb), "%d", v->mtu);
+        kv_row(t, "MTU", mb);
+    }
+
+    gui_vspace(8 * s);
+    gui_field_label("Credentials in the config file");
+    if (v->has_private_key) {
+        gui_badge("private key", gui_theme_u32a(t->ok, 0.18f), gui_theme_u32(t->ok));
+        igSameLine(0, 6 * s);
+    }
+    if (v->has_preshared_key) {
+        gui_badge("preshared key", gui_theme_u32a(t->ok, 0.18f),
+                  gui_theme_u32(t->ok));
+        igSameLine(0, 6 * s);
+    }
+    if (v->has_inline_secrets) {
+        gui_badge("inline secrets", gui_theme_u32a(t->ok, 0.18f),
+                  gui_theme_u32(t->ok));
+        igSameLine(0, 6 * s);
+    }
+    if (v->requires_user_pass) {
+        gui_badge("asks for user/pass", gui_theme_u32a(t->warn, 0.18f),
+                  gui_theme_u32(t->warn));
+        igSameLine(0, 6 * s);
+    }
+    igNewLine();
+    igTextDisabled("ProxiMight never copies key material — it stays in the file "
+                   "above and is handed to the VPN client.");
+
+    /* Validation. */
+    char why[128];
+    if (pmx_vpn_validate(v, why, sizeof(why)) != PMX_OK && why[0] != '\0') {
+        gui_vspace(8 * s);
+        gui_note(GUI_ICON_SHIELD, why, t->warn);
+    }
+
+    gui_vspace(12 * s);
+    if (gui_danger_button("Remove tunnel", GUI_ICON_TRASH)) {
+        gui_app_request_delete(app, 3, v->id, v->label);
+    }
+}
+
+void panel_vpn(gui_app *app) {
+    const gui_theme *t = &app->theme;
+    const float s = guix_dpi_scale();
+    pmx_profile *pf = pmx_engine_profile(app->engine);
+
+    gui_note(GUI_ICON_LOCK,
+             "A VPN is the overarching tunnel: your proxy rules ride inside it. "
+             "ProxiMight reads OpenVPN (.ovpn) and WireGuard (.conf) files so it "
+             "can allowlist the tunnel endpoint in lockdown and trace the path to "
+             "it. Bringing the link up still belongs to the OpenVPN / WireGuard "
+             "client — ProxiMight does not implement tunnel crypto.",
+             t->accent);
+    gui_vspace(12 * s);
+
+    if (igBeginTable("##vpncols", 2, 0, v2(0, 0), 0)) {
+        igTableSetupColumn("list", ImGuiTableColumnFlags_WidthStretch, 0.40f, 0);
+        igTableSetupColumn("edit", ImGuiTableColumnFlags_WidthStretch, 0.60f, 0);
+        igTableNextRow(0, 0);
+
+        igTableSetColumnIndex(0);
+        if (gui_card_begin("##vpnlist", 0)) {
+            gui_section_header(GUI_ICON_LOCK, "VPN tunnels", NULL);
+            gui_vspace(6 * s);
+            if (gui_primary_button("Import config…", GUI_ICON_PLUS)) {
+                char path[PMX_MAX_PATH];
+                if (guix_open_file_dialog("Import a VPN configuration",
+                                          "VPN configs", "*.ovpn;*.conf",
+                                          path, sizeof(path))) {
+                    pmx_vpn *nv = NULL;
+                    pmx_status st = pmx_profile_import_vpn(pf, path, &nv);
+                    if (st == PMX_OK && nv != NULL) {
+                        app->sel_vpn = nv->id;
+                        char msg[128];
+                        snprintf(msg, sizeof(msg), "Imported %s tunnel '%s'.",
+                                 pmx_vpn_kind_str(nv->kind), nv->label);
+                        gui_app_status(app, msg);
+                    } else {
+                        gui_app_status(app,
+                                       "Could not parse that file as an OpenVPN "
+                                       "or WireGuard config.");
+                    }
+                }
+            }
+            gui_vspace(6 * s);
+            if (pf->vpn_count == 0) {
+                igPushStyleColor_Vec4(ImGuiCol_Text, v4(t->text_faint[0],
+                                                        t->text_faint[1],
+                                                        t->text_faint[2], 1));
+                igTextWrapped("No tunnels imported yet.");
+                igPopStyleColor(1);
+            }
+            for (size_t i = 0; i < pf->vpn_count; i++) {
+                if (vpn_row(app, &pf->vpns[i])) {
+                    app->sel_vpn = pf->vpns[i].id;
+                }
+                gui_vspace(2 * s);
+            }
+            gui_card_end();
+        }
+
+        igTableSetColumnIndex(1);
+        if (gui_card_begin("##vpnedit", 0)) {
+            pmx_vpn *sel = pmx_profile_find_vpn(pf, app->sel_vpn);
+            if (sel != NULL) {
+                vpn_editor(app, sel);
+            } else {
+                igPushStyleColor_Vec4(ImGuiCol_Text, v4(t->text_faint[0],
+                                                        t->text_faint[1],
+                                                        t->text_faint[2], 1));
+                igTextWrapped("Import a .ovpn or .conf file, or select a tunnel "
+                              "to inspect what ProxiMight parsed from it.");
+                igPopStyleColor(1);
+            }
+            gui_card_end();
+        }
+        igEndTable();
+    }
+}

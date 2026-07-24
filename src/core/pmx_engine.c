@@ -330,7 +330,7 @@ void pmx_engine_clear_events(pmx_engine *e) {
 /* ---- lifecycle: start/stop/pump --------------------------------------- */
 
 static void rebuild_allowlist(pmx_engine *e) {
-    pmx_fw_endpoint eps[PMX_MAX_CHAIN_HOPS + 4];
+    pmx_fw_endpoint eps[PMX_MAX_ALLOWLIST];
     size_t n = 0;
     for (size_t i = 0; i < e->profile.proxy_count &&
                        n < PMX_ARRAY_LEN(eps);
@@ -339,6 +339,20 @@ static void rebuild_allowlist(pmx_engine *e) {
             pmx_strlcpy(eps[n].host, e->profile.proxies[i].host,
                         sizeof(eps[n].host));
             eps[n].port = e->profile.proxies[i].port;
+            n++;
+        }
+    }
+    /* The VPN endpoint has to stay reachable while locked down, or the tunnel
+     * could never be (re)established — a kill switch that blocks its own tunnel
+     * is just an outage. */
+    for (size_t i = 0; i < e->profile.vpn_count && n < PMX_ARRAY_LEN(eps); i++) {
+        const pmx_vpn *v = &e->profile.vpns[i];
+        if (!v->enabled) {
+            continue;
+        }
+        for (size_t j = 0; j < v->endpoint_count && n < PMX_ARRAY_LEN(eps); j++) {
+            pmx_strlcpy(eps[n].host, v->endpoints[j].host, sizeof(eps[n].host));
+            eps[n].port = v->endpoints[j].port;
             n++;
         }
     }

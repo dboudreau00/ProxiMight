@@ -1,4 +1,5 @@
 #include "proximight/pmx_checker.h"
+#include "proximight/pmx_netpath.h"
 #include "proximight/pmx_net.h"
 #include "proximight/pmx_thread.h"
 #include "proximight/pmx_log.h"
@@ -18,6 +19,7 @@ void pmx_check_opts_defaults(pmx_check_opts *opts) {
     opts->measure_egress_ip = false;
     pmx_strlcpy(opts->egress_service, "api.ipify.org", sizeof(opts->egress_service));
     pmx_strlcpy(opts->egress_path, "/", sizeof(opts->egress_path));
+    opts->measure_ping = true;
 }
 
 /* Optional: fetch our egress IP by tunneling an HTTP GET through the proxy. */
@@ -79,8 +81,21 @@ pmx_status pmx_check_proxy(const pmx_proxy *p, const pmx_check_opts *opts,
     out->proxy_id = p->id;
     out->hop_index = -1;
     out->latency_ms = -1;
+    out->ping_ms = -1;
 
     pmx_net_init();
+
+    /* ICMP round-trip to the proxy host. This is the raw network latency to the
+     * box, separate from the TCP+handshake time measured below; comparing the
+     * two tells you whether slowness is the network or the proxy itself. */
+    if (opts->measure_ping) {
+        pmx_ping_result pr;
+        int ping_timeout = opts->timeout_ms > 1500 ? 1500 : opts->timeout_ms;
+        if (pmx_ping(p->host, 0, ping_timeout, &pr) == PMX_OK && pr.reachable) {
+            out->ping_ms = pr.rtt_ms;
+        }
+    }
+
     uint64_t start = pmx_now_ms();
 
     pmx_socket s = PMX_INVALID_SOCKET;

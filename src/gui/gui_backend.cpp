@@ -11,6 +11,11 @@
 
 #include <GLFW/glfw3.h>
 
+#if defined(_WIN32)
+#include <windows.h>
+#include <commdlg.h> /* GetOpenFileNameA — windows.h omits it under LEAN_AND_MEAN */
+#endif
+
 #include <cstdio>
 #include <cstddef>
 
@@ -164,6 +169,52 @@ void guix_end_frame(float r, float g, float b) {
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
     glfwSwapBuffers(g_window);
+}
+
+bool guix_open_file_dialog(const char *title, const char *filter_label,
+                           const char *patterns, char *out, size_t cap) {
+    if (out == nullptr || cap == 0) {
+        return false;
+    }
+    out[0] = '\0';
+#if defined(_WIN32)
+    // Win32 filters are a double-NUL-terminated list of NUL-separated pairs.
+    char filter[256];
+    size_t n = 0;
+    auto put = [&](const char *s) {
+        while (*s && n + 2 < sizeof(filter)) {
+            filter[n++] = *s++;
+        }
+        filter[n++] = '\0';
+    };
+    put(filter_label ? filter_label : "Supported files");
+    put(patterns ? patterns : "*.*");
+    put("All files");
+    put("*.*");
+    filter[n++] = '\0';
+
+    char path[1024];
+    path[0] = '\0';
+    OPENFILENAMEA ofn;
+    ZeroMemory(&ofn, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = nullptr; /* no native-handle dependency needed */
+    ofn.lpstrFilter = filter;
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = (DWORD)sizeof(path);
+    ofn.lpstrTitle = title;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetOpenFileNameA(&ofn)) {
+        std::snprintf(out, cap, "%s", path);
+        return true;
+    }
+    return false;
+#else
+    (void)title;
+    (void)filter_label;
+    (void)patterns;
+    return false;
+#endif
 }
 
 float guix_dpi_scale(void) { return g_scale; }

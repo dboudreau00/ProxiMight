@@ -44,7 +44,7 @@ const char *pmx_lockdown_state_str(pmx_lockdown_state s) {
 
 typedef struct stub_fw {
     bool engaged;
-    pmx_fw_endpoint allow[PMX_MAX_CHAIN_HOPS + 4];
+    pmx_fw_endpoint allow[PMX_MAX_ALLOWLIST];
     size_t allow_count;
 } stub_fw;
 
@@ -134,7 +134,7 @@ pmx_firewall *pmx_firewall_platform_create(void) {
 struct pmx_lockdown {
     pmx_lockdown_policy policy;
     pmx_firewall *fw; /* borrowed */
-    pmx_fw_endpoint allow[PMX_MAX_CHAIN_HOPS + 4];
+    pmx_fw_endpoint allow[PMX_MAX_ALLOWLIST];
     size_t allow_count;
     pmx_lockdown_state state;
     int fails;

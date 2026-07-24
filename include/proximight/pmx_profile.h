@@ -15,6 +15,7 @@
 #include "proximight/pmx_chain.h"
 #include "proximight/pmx_lockdown.h"
 #include "proximight/pmx_checker.h"
+#include "proximight/pmx_vpn.h"
 
 PMX_BEGIN_DECLS
 
@@ -38,6 +39,9 @@ typedef struct pmx_profile {
     size_t rule_count, rule_cap;
     pmx_chain *chains;
     size_t chain_count, chain_cap;
+    /* Overarching tunnels. Proxy rules ride on top of whichever VPN is up. */
+    pmx_vpn *vpns;
+    size_t vpn_count, vpn_cap;
 
     pmx_rule default_rule;         /* used when nothing else matches */
     pmx_lockdown_policy lockdown;
@@ -79,6 +83,14 @@ pmx_chain *pmx_profile_add_chain(pmx_profile *pf);
 pmx_chain *pmx_profile_find_chain(pmx_profile *pf, pmx_id id);
 const pmx_chain *pmx_profile_find_chain_c(const pmx_profile *pf, pmx_id id);
 pmx_status pmx_profile_remove_chain(pmx_profile *pf, pmx_id id);
+
+/* --- VPNs --------------------------------------------------------------- */
+pmx_vpn *pmx_profile_add_vpn(pmx_profile *pf);
+pmx_vpn *pmx_profile_find_vpn(pmx_profile *pf, pmx_id id);
+pmx_status pmx_profile_remove_vpn(pmx_profile *pf, pmx_id id);
+/* Import a .ovpn/.conf from disk and append it. Returns the new entry. */
+pmx_status pmx_profile_import_vpn(pmx_profile *pf, const char *path,
+                                  pmx_vpn **out);
 
 /* Human label for a rule target (proxy/chain), e.g. for the rules table.
  * Writes "—" for PMX_TARGET_NONE and "(missing)" for a dangling id. */

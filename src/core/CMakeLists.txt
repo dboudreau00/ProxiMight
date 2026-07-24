@@ -15,6 +15,8 @@ set(PMX_CORE_SOURCES
     pmx_profile.c
     pmx_json.c
     pmx_checker.c
+    pmx_netpath.c
+    pmx_vpn.c
     pmx_lockdown.c
     pmx_relay.c
     pmx_engine.c

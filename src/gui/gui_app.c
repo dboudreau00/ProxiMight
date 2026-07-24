@@ -9,12 +9,14 @@
 #include <string.h>
 
 static const char *kNavLabels[GUI_NAV__COUNT] = {
-    "Dashboard", "Proxy servers", "Rules", "Chains",
-    "Connections", "Proxy checker", "Lockdown", "Settings",
+    "Dashboard", "Proxy servers", "Rules",         "Chains",
+    "VPN tunnels", "Connections", "Proxy checker", "Lockdown",
+    "Settings",
 };
 static const gui_icon_id kNavIcons[GUI_NAV__COUNT] = {
-    GUI_ICON_GLOBE, GUI_ICON_LINK, GUI_ICON_LIST,  GUI_ICON_CHAIN,
-    GUI_ICON_ROUTE, GUI_ICON_REFRESH, GUI_ICON_SHIELD, GUI_ICON_GEAR,
+    GUI_ICON_GLOBE, GUI_ICON_LINK,  GUI_ICON_LIST,    GUI_ICON_CHAIN,
+    GUI_ICON_LOCK,  GUI_ICON_ROUTE, GUI_ICON_REFRESH, GUI_ICON_SHIELD,
+    GUI_ICON_GEAR,
 };
 
 /* ---- log sink (thread-safe) ------------------------------------------- */
@@ -98,6 +100,9 @@ void gui_app_destroy(gui_app *app) {
         return;
     }
     pmx_log_set_sink(NULL, NULL);
+    if (app->mtr_job != NULL) {
+        pmx_mtr_free(app->mtr_job);
+    }
     pmx_mutex_destroy(app->log_mutex);
     free(app);
 }
@@ -159,6 +164,31 @@ const pmx_check_result *gui_app_find_check(gui_app *app, pmx_id proxy_id,
         }
     }
     return NULL;
+}
+
+void gui_app_start_path_scan(gui_app *app, const char *host) {
+    if (app == NULL || host == NULL || host[0] == '\0') {
+        return;
+    }
+    if (app->mtr_job != NULL) {
+        pmx_mtr_free(app->mtr_job);
+        app->mtr_job = NULL;
+    }
+    pmx_strlcpy(app->mtr_target, host, sizeof(app->mtr_target));
+    app->mtr_have_result = false;
+    memset(&app->mtr_result, 0, sizeof(app->mtr_result));
+
+    pmx_path_opts o;
+    pmx_path_opts_defaults(&o);
+    o.cycles = 2;      /* keep the UI responsive */
+    o.timeout_ms = 800;
+    app->mtr_job = pmx_mtr_start(host, &o);
+    if (app->mtr_job == NULL) {
+        gui_app_status(app, "Could not start the path scan.");
+        return;
+    }
+    app->nav = GUI_NAV_CHECKER;
+    gui_app_status(app, "Tracing network path…");
 }
 
 void gui_app_request_delete(gui_app *app, int kind, pmx_id id,
@@ -339,6 +369,7 @@ static void render_confirm(gui_app *app) {
         char msg[256];
         const char *kind = app->confirm_kind == 0   ? "proxy"
                            : app->confirm_kind == 1 ? "rule"
+                           : app->confirm_kind == 3 ? "VPN tunnel"
                                                     : "chain";
         snprintf(msg, sizeof(msg), "Remove the %s \"%s\"? This cannot be undone.",
                  kind, app->confirm_label);
@@ -355,6 +386,8 @@ static void render_confirm(gui_app *app) {
                 pmx_profile_remove_proxy(pf, app->confirm_id);
             } else if (app->confirm_kind == 1) {
                 pmx_profile_remove_rule(pf, app->confirm_id);
+            } else if (app->confirm_kind == 3) {
+                pmx_profile_remove_vpn(pf, app->confirm_id);
             } else {
                 pmx_profile_remove_chain(pf, app->confirm_id);
             }
@@ -379,6 +412,13 @@ void gui_app_frame(gui_app *app) {
     pmx_check_result cr;
     while (pmx_checker_poll(chk, &cr)) {
         gui_app_store_check(app, &cr);
+    }
+
+    /* Collect a finished path scan. */
+    if (app->mtr_job != NULL && !app->mtr_have_result) {
+        if (pmx_mtr_done(app->mtr_job, &app->mtr_result)) {
+            app->mtr_have_result = true;
+        }
     }
 
     ImGuiViewport *vp = igGetMainViewport();
@@ -425,6 +465,7 @@ void gui_app_frame(gui_app *app) {
     case GUI_NAV_PROXIES:     panel_proxies(app); break;
     case GUI_NAV_RULES:       panel_rules(app); break;
     case GUI_NAV_CHAINS:      panel_chains(app); break;
+    case GUI_NAV_VPN:         panel_vpn(app); break;
     case GUI_NAV_CONNECTIONS: panel_connections(app); break;
     case GUI_NAV_CHECKER:     panel_checker(app); break;
     case GUI_NAV_LOCKDOWN:    panel_lockdown(app); break;

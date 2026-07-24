@@ -10,6 +10,8 @@ set(PMX_TESTS
     test_socks_e2e
     test_relay
     test_decide_snapshot
+    test_netpath
+    test_vpn
 )
 
 foreach(t ${PMX_TESTS})

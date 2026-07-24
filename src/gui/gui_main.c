@@ -49,8 +49,9 @@ static void ensure_app_dir(char *out, size_t n) {
 /* Map a --panel=<name> argument to a gui_nav value; -1 if unknown. */
 static int panel_from_name(const char *name) {
     static const char *const names[GUI_NAV__COUNT] = {
-        "dashboard", "proxies", "rules",    "chains",
-        "connections", "checker", "lockdown", "settings",
+        "dashboard", "proxies",     "rules",    "chains",
+        "vpn",       "connections", "checker",  "lockdown",
+        "settings",
     };
     for (int i = 0; i < GUI_NAV__COUNT; i++) {
         if (strcmp(name, names[i]) == 0) {
@@ -114,6 +115,24 @@ int main(int argc, char **argv) {
             }
         } else if (strcmp(argv[i], "--autostart") == 0) {
             autostart = true;
+        } else if (strncmp(argv[i], "--import-vpn=", 13) == 0) {
+            pmx_vpn *nv = NULL;
+            pmx_status st = pmx_profile_import_vpn(pmx_engine_profile(engine),
+                                                   argv[i] + 13, &nv);
+            if (st == PMX_OK && nv != NULL) {
+                app->sel_vpn = nv->id;
+            } else {
+                fprintf(stderr, "could not import VPN config: %s\n", argv[i] + 13);
+            }
+        } else if (strncmp(argv[i], "--trace=", 8) == 0) {
+            gui_app_start_path_scan(app, argv[i] + 8);
+        } else if (strcmp(argv[i], "--backend=platform") == 0) {
+            pmx_backend *nb = pmx_backend_platform_create();
+            if (nb != NULL) {
+                pmx_engine_set_backend(engine, nb);
+                PMX_LOGI("switched to platform backend '%s' via command line",
+                         nb->name);
+            }
         }
     }
     if (autostart) {

@@ -24,6 +24,7 @@ typedef struct pmx_check_opts {
     bool measure_egress_ip;        /* do an IP-echo HTTP GET through proxy    */
     char egress_service[PMX_MAX_HOST]; /* host serving a plain-text IP        */
     char egress_path[128];             /* request path, e.g. "/"              */
+    bool measure_ping;             /* ICMP round-trip to the proxy host       */
 } pmx_check_opts;
 
 /* Fill opts with defaults (probe example.com:443, 5s timeout, egress off). */
@@ -35,6 +36,7 @@ typedef struct pmx_check_result {
     bool reachable;       /* TCP connect to the proxy succeeded           */
     bool handshake_ok;    /* proxy negotiated a tunnel to the probe        */
     int latency_ms;       /* connect+handshake round trip, -1 if n/a       */
+    int ping_ms;          /* ICMP round-trip to the proxy host, -1 if n/a  */
     pmx_status status;    /* overall status code                          */
     char egress_ip[PMX_MAX_IP]; /* if measured; else empty                 */
     char message[PMX_MAX_MSG];  /* short human summary (secret-free)        */

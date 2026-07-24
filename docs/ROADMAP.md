@@ -75,6 +75,33 @@ runs, and is exercised by the app or a test.
 - New socket primitives (`pmx_tcp_listen/accept/connect_from`, `pmx_wait_two`)
   so the relay and the test harness are portable C.
 
+## ✅ VPN ingestion & path diagnostics
+
+- **OpenVPN (`.ovpn`) and WireGuard (`.conf`) ingestion** (`pmx_vpn`). Parses
+  endpoints, DNS, MTU, AllowedIPs/redirect-gateway (so we know if it's a full
+  tunnel), cipher/auth, and device. Imported from the UI via a native file
+  dialog, persisted in the profile, and shown in a **VPN tunnels** panel.
+  - **Secrets policy:** the parser never copies key material. It records only
+    that a `PrivateKey` / `PresharedKey` / inline `<key>`/`<tls-auth>` block is
+    *present*, and keeps the path to the original file — which is what gets
+    handed to the vendor client. `test_vpn` asserts no secret bytes appear
+    anywhere in the parsed struct.
+  - The parser also refuses to treat directive-looking text inside inline
+    `<ca>`/`<key>` blocks as configuration (a certificate body containing
+    "remote evil.example.com" must not add an endpoint). Tested.
+- **The kill-switch now allowlists VPN endpoints.** Arming lockdown without
+  that would block the tunnel's own handshake — a kill switch that bricks the
+  link it is supposed to protect.
+- **Ping + MTR** (`pmx_netpath`): ICMP round-trip and a traceroute that keeps
+  per-hop loss / best / avg / worst, like `mtr`. Uses the Windows IP Helper ICMP
+  API, so **no Administrator required**. The proxy checker gained a **Ping**
+  column (raw network distance) next to **Handshake** (what the proxy itself
+  costs), plus a **Network path** card with an async hop table.
+
+**Not done:** ProxiMight does not *establish* tunnels. Bringing a link up needs
+the OpenVPN binary or the WireGuard driver, and we drive vendor clients rather
+than reimplementing tunnel crypto — same rule as not bundling WinDivert.
+
 ## 🔜 Phase 1c — the packet rewrite (last mile)
 
 Everything for proxying now exists except the NAT itself. What remains is a
