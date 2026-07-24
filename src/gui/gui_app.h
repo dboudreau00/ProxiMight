@@ -43,6 +43,13 @@ typedef struct gui_app {
     pmx_id sel_chain;
     pmx_id sel_vpn;
 
+    /* Cached tunnel status; querying spawns wg.exe / hits a socket, so it is
+     * throttled rather than run every frame. */
+    pmx_vpn_status vpn_status;
+    pmx_id vpn_status_id;
+    uint64_t vpn_status_next_ms;
+    bool vpn_status_valid;
+
     /* Network-path (MTR) scan owned by the checker panel. */
     struct pmx_mtr_job *mtr_job;
     pmx_mtr_result mtr_result;

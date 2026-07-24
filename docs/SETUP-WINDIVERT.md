@@ -77,19 +77,45 @@ Then in **Settings → Redirection backend**, switch to the platform backend and
 press **Start**. The **Connections** panel will fill with real applications and
 the destinations they're reaching, each classified by your rules.
 
-## What this does — and does not — do yet
+## What this does — and does not — do
 
-- ✅ **Real per-application connection monitoring.** WinDivert's socket layer
-  hands us the owning PID directly, so attribution is exact (no TCP-table
-  guessing), and every connection is evaluated against your rules.
-- ❌ **It does not proxy or block anything yet.** The handle runs in *sniff*
-  mode. The UI keeps showing the "not redirecting real traffic" banner, and the
-  log records what each connection *would* have done ("would be Proxy via …").
+- ✅ **Real per-application monitoring.** The socket layer hands us the owning
+  PID directly, so attribution is exact and every connection is evaluated
+  against your rules.
+- ✅ **Real blocking.** A `Block` rule drops the connect; the app sees it fail.
+- 🔶 **Proxy redirection is implemented but unproven on the wire.** The rewrite
+  (NAT the flow to the local relay and back) is written and compiles, and its
+  moving parts are unit tested — but nobody has yet confirmed Windows accepts
+  the rewritten packets on a live machine. Treat this run as the experiment.
+- ❌ **Multi-hop chains and IPv6 are refused, not approximated.** A chain is
+  never quietly proxied through only its first hop.
 
-Enforcement (block + proxy redirect) is the next step and needs two things: a
-synchronous decision path from the backend thread, and a local relay that the
-network layer NATs matched connections into. Both are described at the top of
-`src/backend/windows/backend_windivert.c` and in `docs/ROADMAP.md`.
+## Trying enforcement without breaking your machine
+
+Enforcement gates **real, system-wide** traffic. Two safety facts first: closing
+ProxiMight (or the process dying) tears down the WinDivert handles and traffic
+returns to normal immediately, and `Stop` does the same. So the blast radius is
+bounded — but set yourself up so a mistake is boring:
+
+1. **Scope a rule to one throwaway app**, e.g. `curl.exe`, and leave the default
+   rule on `Direct`. Do *not* start with a rule matching your browser.
+2. **Disable or point the seeded "Browsers via Tor" rule somewhere real** — it
+   is a `Proxy` rule, and with no working proxy it fails closed, which would
+   block those apps.
+3. Have a **real, reachable proxy** configured, and confirm it green in the
+   Proxy checker first.
+4. Launch elevated and watch the log:
+
+```bash
+Start-Process .\build\windows-debug\bin\proximight.exe -Verb RunAs -ArgumentList "--backend=platform","--panel=connections"
+```
+
+5. Press **Start**, then exercise only your test app. The log will show
+   `redirecting <app> -> <host>:<port> via '<proxy>'` and the relay will report
+   whether the proxy handshake succeeded.
+
+If anything looks wrong, press **Stop** or close the window — that is the whole
+recovery procedure.
 
 ## Uninstalling
 

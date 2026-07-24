@@ -169,5 +169,57 @@ int main(void) {
         remove(tmp);
     }
 
+    /* ---------------- handshake verification parsers ---------------- */
+    /* `wg show <if> dump`: a 4-field interface line, then 8-field peers. */
+    static const char *wg_dump =
+        "PRIVKEYAAA\tPUBKEYBBB\t51820\toff\n"
+        "PEERPUB1\t(none)\t1.2.3.4:51820\t0.0.0.0/0\t1700000000\t1000\t2000\t25\n"
+        "PEERPUB2\t(none)\t5.6.7.8:51820\t10.0.0.0/8\t1700000030\t500\t700\t0\n";
+
+    pmx_vpn_status ws;
+    CHECK(pmx_wg_parse_dump(wg_dump, 1700000060ULL, &ws) == PMX_OK);
+    CHECK(ws.verified);
+    CHECK(ws.connected); /* newest handshake is 30s old */
+    CHECK_EQ_INT(ws.rx_bytes, 1500);
+    CHECK_EQ_INT(ws.tx_bytes, 2700);
+    CHECK_EQ_INT(ws.last_handshake_epoch, 1700000030);
+
+    /* A stale handshake is not a live tunnel. */
+    CHECK(pmx_wg_parse_dump(wg_dump, 1700009999ULL, &ws) == PMX_OK);
+    CHECK(ws.verified);
+    CHECK(!ws.connected);
+
+    /* Never handshaked. */
+    static const char *wg_never =
+        "PRIV\tPUB\t51820\toff\n"
+        "PEER\t(none)\t1.2.3.4:51820\t0.0.0.0/0\t0\t0\t0\t0\n";
+    CHECK(pmx_wg_parse_dump(wg_never, 1700000060ULL, &ws) == PMX_OK);
+    CHECK(ws.verified);
+    CHECK(!ws.connected);
+
+    /* Interface line only -> nothing to judge. */
+    CHECK(pmx_wg_parse_dump("PRIV\tPUB\t51820\toff\n", 1700000060ULL, &ws) ==
+          PMX_ERR_PARSE);
+
+    /* OpenVPN management `state` reply. */
+    static const char *ovpn_up =
+        ">INFO:OpenVPN Management Interface Version 5 -- type 'help'\n"
+        "1700000000,CONNECTED,SUCCESS,10.8.0.2,192.0.2.10,1194,,\n"
+        "END\n";
+    pmx_vpn_status os;
+    CHECK(pmx_ovpn_parse_state(ovpn_up, &os) == PMX_OK);
+    CHECK(os.verified);
+    CHECK(os.connected);
+    CHECK_STR_EQ(os.assigned_ip, "10.8.0.2");
+
+    static const char *ovpn_mid = "1700000000,GET_CONFIG,,,,,,\nEND\n";
+    CHECK(pmx_ovpn_parse_state(ovpn_mid, &os) == PMX_OK);
+    CHECK(os.verified);
+    CHECK(!os.connected);
+
+    /* Greeting only: we must not invent a state. */
+    CHECK(pmx_ovpn_parse_state(">INFO:hello\nEND\n", &os) == PMX_ERR_PARSE);
+    CHECK(!os.connected);
+
     return pmx_test_report();
 }

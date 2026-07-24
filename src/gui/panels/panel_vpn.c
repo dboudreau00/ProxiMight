@@ -86,6 +86,36 @@ static void vpn_editor(gui_app *app, pmx_vpn *v) {
         if (msg != NULL && msg[0] != '\0') {
             igTextDisabled("%s", msg);
         }
+
+        /* Verified state: ask wg / the management socket, throttled. */
+        if (st == PMX_VPN_RUNNING) {
+            uint64_t now = pmx_now_ms();
+            bool stale = !app->vpn_status_valid ||
+                         app->vpn_status_id != v->id ||
+                         now >= app->vpn_status_next_ms;
+            if (stale) {
+                pmx_vpn_query_status(runner, v, &client, &app->vpn_status);
+                app->vpn_status_id = v->id;
+                app->vpn_status_valid = true;
+                app->vpn_status_next_ms = now + 5000;
+            }
+            const pmx_vpn_status *vs = &app->vpn_status;
+            gui_vspace(4 * s);
+            if (vs->verified) {
+                gui_status_pill(vs->connected ? "Handshake verified — connected"
+                                              : "Client up, but no traffic yet",
+                                vs->connected ? t->ok : t->warn);
+            } else {
+                gui_status_pill("Could not verify", t->text_faint);
+            }
+            if (vs->detail[0] != '\0') {
+                igTextDisabled("%s", vs->detail);
+            }
+            igSameLine(0, 10 * s);
+            if (gui_ghost_button("Refresh", GUI_ICON_REFRESH)) {
+                app->vpn_status_next_ms = 0;
+            }
+        }
         gui_vspace(6 * s);
 
         if (st == PMX_VPN_RUNNING || st == PMX_VPN_STARTING) {

@@ -64,6 +64,8 @@
 #include "proximight/pmx_procinfo.h"
 #include "proximight/pmx_thread.h"
 #include "proximight/pmx_net.h"
+#include "proximight/pmx_relay.h"
+#include "proximight/pmx_nat.h"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -74,8 +76,16 @@
 #include <string.h>
 #include <stdio.h>
 
+#define PMX_LOOPBACK_HOST_ORDER 0x7F000001u /* 127.0.0.1 */
+
 typedef struct wd_impl {
-    HANDLE handle;
+    HANDLE handle;      /* SOCKET layer: verdicts                       */
+    HANDLE net_handle;  /* NETWORK layer: the actual packet rewrite     */
+    pmx_thread *net_pump;
+    pmx_relay *relay;   /* local SOCKSifier that carries proxied flows  */
+    pmx_port relay_port;
+    pmx_nat *nat;       /* src_port -> original destination             */
+    uint64_t n_redirected;
     pmx_flow_cb cb;
     void *cb_user;
     pmx_decide_fn decide;
@@ -188,15 +198,40 @@ static void wd_pump(void *arg) {
             PMX_LOGI("[backend:windivert] BLOCKED %s -> %s:%u [%s]", f.app_name,
                      f.dst_host, (unsigned)f.dst_port, d.rule_name);
             break;
-        case PMX_VERDICT_PROXY:
-            allow = !fail_closed;
-            PMX_LOGW("[backend:windivert] %s -> %s:%u should go via '%s' [%s], "
-                     "but redirection isn't implemented yet — %s",
-                     f.app_name, f.dst_host, (unsigned)f.dst_port, d.via_label,
-                     d.rule_name,
-                     allow ? "ALLOWING DIRECT (leaky; lockdown is fail-open)"
-                           : "BLOCKING (fail closed)");
+        case PMX_VERDICT_PROXY: {
+            pmx_port sport = (pmx_port)addr.Socket.LocalPort;
+            bool v4 = !addr.IPv6;
+            if (d.has_via_proxy && im->relay != NULL && im->nat != NULL && v4 &&
+                sport != 0) {
+                /* Tell the relay where this connection was really headed, then
+                 * let the SYN out — the network pump rewrites it to loopback. */
+                pmx_relay_register(im->relay, sport, f.dst_host, f.dst_port,
+                                   &d.via_proxy);
+                pmx_nat_add(im->nat, addr.Socket.LocalAddr[0], sport,
+                            addr.Socket.RemoteAddr[0], f.dst_port, pmx_now_ms());
+                allow = true;
+                PMX_LOGD("[backend:windivert] redirecting %s -> %s:%u via '%s'",
+                         f.app_name, f.dst_host, (unsigned)f.dst_port,
+                         d.via_proxy.label);
+            } else {
+                /* Under-proxying is worse than not proxying at all: a chain we
+                 * can only partially honour must never quietly go out with less
+                 * protection than the user asked for. */
+                const char *why = (d.via_hop_count > 1)
+                                      ? "multi-hop chains are not carried by the "
+                                        "relay yet"
+                                  : (!v4) ? "IPv6 is not handled yet"
+                                          : "no usable proxy resolved";
+                allow = !fail_closed;
+                PMX_LOGW("[backend:windivert] %s -> %s:%u wanted '%s' [%s] but "
+                         "cannot be redirected (%s) — %s",
+                         f.app_name, f.dst_host, (unsigned)f.dst_port,
+                         d.via_label, d.rule_name, why,
+                         allow ? "ALLOWING DIRECT (leaky; lockdown is fail-open)"
+                               : "BLOCKING (fail closed)");
+            }
             break;
+        }
         default:
             allow = true;
             break;
@@ -213,6 +248,88 @@ static void wd_pump(void *arg) {
             im->n_blocked++;
             pmx_mutex_unlock(im->mutex);
         }
+    }
+}
+
+/* ---- NETWORK layer: the actual redirection -------------------------------
+ *
+ * A flow the engine chose to proxy is rewritten so BOTH endpoints are loopback:
+ *
+ *   app:52344 -> 93.184.216.34:443   becomes   127.0.0.1:52344 -> 127.0.0.1:relay
+ *
+ * and the reply is rewritten back, so the application still believes it spoke
+ * to 93.184.216.34:443. pmx_nat remembers the original destination; the relay
+ * (already registered by the socket layer) performs the proxy handshake.
+ *
+ * The capture filter is deliberately narrow so we can never recapture our own
+ * injected packets — that would loop forever:
+ *   - the outbound clause excludes packets already headed to loopback (ours)
+ *   - the inbound clause only matches replies coming FROM the relay port
+ */
+static void wd_net_pump(void *arg) {
+    pmx_backend *self = (pmx_backend *)arg;
+    wd_impl *im = (wd_impl *)self->impl;
+    static unsigned char packet[0xFFFF];
+
+    while (wd_running(im)) {
+        UINT len = 0;
+        WINDIVERT_ADDRESS addr;
+        memset(&addr, 0, sizeof(addr));
+
+        if (!WinDivertRecv(im->net_handle, packet, sizeof(packet), &len, &addr)) {
+            DWORD e = GetLastError();
+            if (e == ERROR_NO_DATA) {
+                break;
+            }
+            if (!wd_running(im)) {
+                break;
+            }
+            pmx_sleep_ms(5);
+            continue;
+        }
+
+        PWINDIVERT_IPHDR ip = NULL;
+        PWINDIVERT_TCPHDR tcp = NULL;
+        WinDivertHelperParsePacket(packet, len, &ip, NULL, NULL, NULL, NULL, &tcp,
+                                   NULL, NULL, NULL, NULL, NULL);
+
+        bool rewrote = false;
+        if (ip != NULL && tcp != NULL) {
+            uint64_t now = pmx_now_ms();
+            pmx_nat_entry e;
+            if (addr.Outbound) {
+                pmx_port sport = (pmx_port)ntohs(tcp->SrcPort);
+                if (pmx_nat_find(im->nat, sport, now, &e)) {
+                    /* Make it a loopback conversation with the relay. */
+                    ip->SrcAddr = htonl(PMX_LOOPBACK_HOST_ORDER);
+                    ip->DstAddr = htonl(PMX_LOOPBACK_HOST_ORDER);
+                    tcp->DstPort = htons(im->relay_port);
+                    addr.Loopback = 1;
+                    rewrote = true;
+                }
+            } else {
+                /* Reply from the relay: restore the endpoints the app expects. */
+                pmx_port dport = (pmx_port)ntohs(tcp->DstPort);
+                if (pmx_nat_find(im->nat, dport, now, &e)) {
+                    ip->SrcAddr = htonl(e.orig_dst_addr);
+                    ip->DstAddr = htonl(e.src_addr);
+                    tcp->SrcPort = htons(e.orig_dst_port);
+                    addr.Loopback = 0;
+                    rewrote = true;
+                }
+            }
+        }
+
+        if (rewrote) {
+            /* Addresses and ports moved, so both checksums must be redone. */
+            WinDivertHelperCalcChecksums(packet, len, &addr, 0);
+            pmx_mutex_lock(im->mutex);
+            im->n_redirected++;
+            pmx_mutex_unlock(im->mutex);
+        }
+
+        UINT sent = 0;
+        WinDivertSend(im->net_handle, packet, len, &sent, &addr);
     }
 }
 
@@ -251,25 +368,66 @@ static pmx_status wd_start(pmx_backend *self, const pmx_backend_config *cfg) {
         return PMX_ERR_BACKEND;
     }
 
+    /* The relay carries proxied flows; the NAT table remembers where they were
+     * really going. Both must exist before the network pump starts. */
+    pmx_status rst = pmx_relay_start(&im->relay, 0);
+    if (rst != PMX_OK) {
+        WinDivertClose(h);
+        PMX_LOGE("[backend:windivert] could not start the local relay");
+        return rst;
+    }
+    im->relay_port = pmx_relay_port(im->relay);
+    im->nat = pmx_nat_create(1024, 120000);
+    if (im->nat == NULL) {
+        pmx_relay_stop(im->relay);
+        im->relay = NULL;
+        WinDivertClose(h);
+        return PMX_ERR_NO_MEMORY;
+    }
+
+    /* Narrow enough that our own injected packets can never be recaptured:
+     * outbound traffic not already bound for loopback, and replies from the
+     * relay port only. */
+    char net_filter[256];
+    snprintf(net_filter, sizeof(net_filter),
+             "tcp and ((outbound and ip.DstAddr != 127.0.0.1) or "
+             "(inbound and ip.SrcAddr == 127.0.0.1 and tcp.SrcPort == %u))",
+             (unsigned)im->relay_port);
+
+    HANDLE nh = WinDivertOpen(net_filter, WINDIVERT_LAYER_NETWORK, 0, 0);
+    if (nh == INVALID_HANDLE_VALUE) {
+        PMX_LOGE("[backend:windivert] network-layer open failed (error %lu); "
+                 "proxy redirection unavailable.",
+                 (unsigned long)GetLastError());
+        pmx_nat_destroy(im->nat);
+        im->nat = NULL;
+        pmx_relay_stop(im->relay);
+        im->relay = NULL;
+        WinDivertClose(h);
+        return PMX_ERR_BACKEND;
+    }
+
     pmx_mutex_lock(im->mutex);
     im->handle = h;
+    im->net_handle = nh;
     im->running = true;
     pmx_mutex_unlock(im->mutex);
 
-    if (pmx_thread_start(wd_pump, self, &im->pump) != PMX_OK) {
+    if (pmx_thread_start(wd_pump, self, &im->pump) != PMX_OK ||
+        pmx_thread_start(wd_net_pump, self, &im->net_pump) != PMX_OK) {
         pmx_mutex_lock(im->mutex);
         im->running = false;
         pmx_mutex_unlock(im->mutex);
         WinDivertClose(h);
+        WinDivertClose(nh);
         im->handle = NULL;
+        im->net_handle = NULL;
         return PMX_ERR_BACKEND;
     }
 
     PMX_LOGW("[backend:windivert] ENFORCING: real connections are now gated by "
-             "your rules. Direct/Block are enforced; Proxy rules %s until "
-             "redirection lands.",
-             im->block_when_cannot_proxy ? "FAIL CLOSED (blocked)"
-                                         : "are allowed out DIRECT (leaky)");
+             "your rules (Direct / Block / Proxy). Relay on 127.0.0.1:%u.",
+             (unsigned)im->relay_port);
     return PMX_OK;
 }
 
@@ -279,27 +437,54 @@ static pmx_status wd_stop(pmx_backend *self) {
     bool was = im->running;
     im->running = false;
     HANDLE h = im->handle;
+    HANDLE nh = im->net_handle;
     pmx_thread *t = im->pump;
+    pmx_thread *nt = im->net_pump;
     im->pump = NULL;
-    uint64_t allowed = im->n_allowed, blocked = im->n_blocked;
+    im->net_pump = NULL;
+    uint64_t allowed = im->n_allowed, blocked = im->n_blocked,
+             redirected = im->n_redirected;
     pmx_mutex_unlock(im->mutex);
 
+    /* Shutdown releases anything queued so traffic is never left gated. */
     if (h != NULL) {
-        /* Shutdown releases anything queued so traffic isn't left gated. */
         WinDivertShutdown(h, WINDIVERT_SHUTDOWN_BOTH);
+    }
+    if (nh != NULL) {
+        WinDivertShutdown(nh, WINDIVERT_SHUTDOWN_BOTH);
     }
     if (t != NULL) {
         pmx_thread_join(t);
     }
+    if (nt != NULL) {
+        pmx_thread_join(nt);
+    }
     if (h != NULL) {
         WinDivertClose(h);
-        pmx_mutex_lock(im->mutex);
-        im->handle = NULL;
-        pmx_mutex_unlock(im->mutex);
     }
+    if (nh != NULL) {
+        WinDivertClose(nh);
+    }
+
+    pmx_mutex_lock(im->mutex);
+    im->handle = NULL;
+    im->net_handle = NULL;
+    pmx_mutex_unlock(im->mutex);
+
+    if (im->relay != NULL) {
+        pmx_relay_stop(im->relay);
+        im->relay = NULL;
+    }
+    if (im->nat != NULL) {
+        pmx_nat_destroy(im->nat);
+        im->nat = NULL;
+    }
+
     if (was) {
-        PMX_LOGI("[backend:windivert] stopped (%llu allowed, %llu blocked)",
-                 (unsigned long long)allowed, (unsigned long long)blocked);
+        PMX_LOGI("[backend:windivert] stopped (%llu allowed, %llu blocked, "
+                 "%llu packets redirected)",
+                 (unsigned long long)allowed, (unsigned long long)blocked,
+                 (unsigned long long)redirected);
     }
     return PMX_OK;
 }

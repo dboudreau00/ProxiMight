@@ -30,6 +30,9 @@ src/core/    Portable C engine (no UI, no platform-UI deps)
   pmx_netpath.c     ICMP ping + MTR-style per-hop path analysis
   pmx_vpn.c         OpenVPN/WireGuard config ingestion (never stores secrets)
   pmx_relay.c       local SOCKSifier that carries redirected connections
+  pmx_nat.c         src_port -> original destination, for the packet rewrite
+  pmx_proc.c        run/spawn external programs (the VPN clients)
+  pmx_vpn_run.c     tunnel bring-up, tear-down and handshake verification
   pmx_net.c         cross-platform blocking sockets + monotonic clock
   pmx_thread.c      Win32/pthread threads, mutex, condvar
   pmx_log.c         thread-safe leveled logging with a pluggable sink

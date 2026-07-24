@@ -16,11 +16,18 @@
  */
 #include "proximight/pmx_vpn.h"
 #include "proximight/pmx_proc.h"
+#include "proximight/pmx_net.h"
 #include "proximight/pmx_log.h"
 
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <time.h>
+
+/* Management ports handed to OpenVPN children, one per tracked tunnel. */
+#define PMX_OVPN_MGMT_BASE 25340
+/* A WireGuard link with no handshake this recent is not carrying traffic. */
+#define PMX_WG_HANDSHAKE_FRESH_S 180
 
 #define PMX_VPN_MAX_TRACKED 8
 
@@ -32,6 +39,7 @@ typedef struct vpn_entry {
     char message[PMX_MAX_MSG];
     char tunnel_name[64]; /* WireGuard service name */
     pmx_proc *proc;       /* OpenVPN child          */
+    pmx_port mgmt_port;   /* OpenVPN management socket */
     bool stopping;
 } vpn_entry;
 
@@ -159,10 +167,15 @@ pmx_status pmx_vpn_up(pmx_vpn_runner *r, const pmx_vpn *v,
     }
 
     /* OpenVPN: long-running child; the interactive service does the
-     * privileged work. */
+     * privileged work. --management gives us a socket to ask whether the
+     * tunnel actually came up, rather than assuming it did. */
+    if (e->mgmt_port == 0) {
+        size_t slot = (size_t)(e - r->entries);
+        e->mgmt_port = (pmx_port)(PMX_OVPN_MGMT_BASE + slot);
+    }
     char cmd[PMX_MAX_PATH + 128];
-    snprintf(cmd, sizeof(cmd), "\"%s\" --config \"%s\"", client->path,
-             v->config_path);
+    snprintf(cmd, sizeof(cmd), "\"%s\" --config \"%s\" --management 127.0.0.1 %u",
+             client->path, v->config_path, (unsigned)e->mgmt_port);
     if (e->proc != NULL) {
         pmx_proc_free(e->proc);
         e->proc = NULL;
@@ -272,4 +285,225 @@ const char *pmx_vpn_runner_message(pmx_vpn_runner *r, pmx_id vpn_id) {
     }
     vpn_entry *e = entry_for(r, vpn_id, false);
     return (e != NULL) ? e->message : "";
+}
+
+/* ------------------------------------------- handshake verification ------ */
+
+/* Split `line` in place on `sep`. Returns the field count. */
+static size_t split_fields(char *line, char sep, char **f, size_t max) {
+    size_t n = 0;
+    char *p = line;
+    while (n < max) {
+        f[n++] = p;
+        char *s = strchr(p, sep);
+        if (s == NULL) {
+            break;
+        }
+        *s = '\0';
+        p = s + 1;
+    }
+    return n;
+}
+
+/* Copy the next line out of *p (advancing it). Returns false at the end. */
+static bool next_line(const char **p, char *line, size_t cap) {
+    if (**p == '\0') {
+        return false;
+    }
+    const char *nl = strchr(*p, '\n');
+    size_t len = nl ? (size_t)(nl - *p) : strlen(*p);
+    if (len >= cap) {
+        len = cap - 1;
+    }
+    memcpy(line, *p, len);
+    line[len] = '\0';
+    *p = nl ? nl + 1 : *p + strlen(*p);
+    size_t l = strlen(line);
+    while (l > 0 && (line[l - 1] == '\r' || line[l - 1] == '\n')) {
+        line[--l] = '\0';
+    }
+    return true;
+}
+
+pmx_status pmx_wg_parse_dump(const char *text, uint64_t now_epoch,
+                             pmx_vpn_status *out) {
+    if (text == NULL || out == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+
+    bool saw_peer = false;
+    const char *p = text;
+    char line[1024];
+    while (next_line(&p, line, sizeof(line))) {
+        if (line[0] == '\0') {
+            continue;
+        }
+        char *f[10];
+        size_t n = split_fields(line, '\t', f, 10);
+        /* The interface line has 4 fields; peers have 8. */
+        if (n < 8) {
+            continue;
+        }
+        saw_peer = true;
+        uint64_t hs = strtoull(f[4], NULL, 10);
+        if (hs > out->last_handshake_epoch) {
+            out->last_handshake_epoch = hs;
+        }
+        out->rx_bytes += strtoull(f[5], NULL, 10);
+        out->tx_bytes += strtoull(f[6], NULL, 10);
+    }
+
+    if (!saw_peer) {
+        pmx_strlcpy(out->detail, "wg reported no peer", sizeof(out->detail));
+        return PMX_ERR_PARSE;
+    }
+    out->verified = true;
+    if (out->last_handshake_epoch == 0) {
+        out->connected = false;
+        pmx_strlcpy(out->detail, "no handshake yet", sizeof(out->detail));
+        return PMX_OK;
+    }
+    uint64_t age = (now_epoch > out->last_handshake_epoch)
+                       ? (now_epoch - out->last_handshake_epoch)
+                       : 0;
+    out->connected = (age <= PMX_WG_HANDSHAKE_FRESH_S);
+    snprintf(out->detail, sizeof(out->detail),
+             "handshake %llus ago • rx %llu / tx %llu bytes",
+             (unsigned long long)age, (unsigned long long)out->rx_bytes,
+             (unsigned long long)out->tx_bytes);
+    return PMX_OK;
+}
+
+pmx_status pmx_ovpn_parse_state(const char *text, pmx_vpn_status *out) {
+    if (text == NULL || out == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+
+    bool found = false;
+    const char *p = text;
+    char line[1024];
+    while (next_line(&p, line, sizeof(line))) {
+        if (line[0] == '\0' || line[0] == '>' || strcmp(line, "END") == 0) {
+            continue; /* async notices and the terminator */
+        }
+        /* A state line starts with a unix timestamp. */
+        if (line[0] < '0' || line[0] > '9') {
+            continue;
+        }
+        char *f[10];
+        size_t n = split_fields(line, ',', f, 10);
+        if (n < 2) {
+            continue;
+        }
+        found = true;
+        out->verified = true;
+        out->connected = (strcmp(f[1], "CONNECTED") == 0);
+        if (n > 3 && f[3][0] != '\0') {
+            pmx_strlcpy(out->assigned_ip, f[3], sizeof(out->assigned_ip));
+        }
+        if (n > 2 && f[2][0] != '\0' && strcmp(f[2], "SUCCESS") != 0) {
+            snprintf(out->detail, sizeof(out->detail), "%s (%s)", f[1], f[2]);
+        } else if (out->assigned_ip[0] != '\0') {
+            snprintf(out->detail, sizeof(out->detail), "%s • %s", f[1],
+                     out->assigned_ip);
+        } else {
+            pmx_strlcpy(out->detail, f[1], sizeof(out->detail));
+        }
+        break; /* first state line wins */
+    }
+    if (!found) {
+        pmx_strlcpy(out->detail, "no state line in management reply",
+                    sizeof(out->detail));
+        return PMX_ERR_PARSE;
+    }
+    return PMX_OK;
+}
+
+pmx_status pmx_vpn_query_status(pmx_vpn_runner *r, const pmx_vpn *v,
+                                const pmx_vpn_client *client,
+                                pmx_vpn_status *out) {
+    if (r == NULL || v == NULL || out == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+
+    vpn_entry *e = entry_for(r, v->id, false);
+    if (e == NULL) {
+        pmx_strlcpy(out->detail, "not started by ProxiMight",
+                    sizeof(out->detail));
+        return PMX_ERR_NOT_FOUND;
+    }
+
+    if (v->kind == PMX_VPN_WIREGUARD) {
+        if (client == NULL || !client->found) {
+            pmx_strlcpy(out->detail, "WireGuard client not found",
+                        sizeof(out->detail));
+            return PMX_ERR_NOT_FOUND;
+        }
+        if (e->tunnel_name[0] == '\0') {
+            base_name_no_ext(v->config_path, e->tunnel_name,
+                             sizeof(e->tunnel_name));
+        }
+        /* wg.exe ships beside wireguard.exe. */
+        char dir[PMX_MAX_PATH];
+        pmx_strlcpy(dir, client->path, sizeof(dir));
+        char *slash = strrchr(dir, '\\');
+        if (slash == NULL) {
+            slash = strrchr(dir, '/');
+        }
+        if (slash != NULL) {
+            *slash = '\0';
+        } else {
+            dir[0] = '\0';
+        }
+
+        char cmd[PMX_MAX_PATH + 128];
+        snprintf(cmd, sizeof(cmd), "\"%s\\wg.exe\" show %s dump", dir,
+                 e->tunnel_name);
+        char text[4096];
+        int code = -1;
+        pmx_status st = pmx_proc_run(cmd, 5000, &code, text, sizeof(text));
+        if (st != PMX_OK || code != 0) {
+            snprintf(out->detail, sizeof(out->detail),
+                     "wg show failed (exit %d) — usually needs Administrator",
+                     code);
+            return PMX_ERR_STATE;
+        }
+        return pmx_wg_parse_dump(text, (uint64_t)time(NULL), out);
+    }
+
+    /* OpenVPN: ask the management socket. */
+    if (e->mgmt_port == 0) {
+        pmx_strlcpy(out->detail, "no management port for this tunnel",
+                    sizeof(out->detail));
+        return PMX_ERR_STATE;
+    }
+    pmx_socket s = PMX_INVALID_SOCKET;
+    if (pmx_tcp_connect("127.0.0.1", e->mgmt_port, 1500, &s) != PMX_OK) {
+        pmx_strlcpy(out->detail,
+                    "management socket unreachable (is the client running?)",
+                    sizeof(out->detail));
+        return PMX_ERR_NET;
+    }
+    pmx_send_all(s, "state\n", 6);
+
+    char buf[4096];
+    size_t total = 0;
+    for (int i = 0; i < 8 && total < sizeof(buf) - 1; i++) {
+        size_t got = 0;
+        if (pmx_recv_some(s, buf + total, sizeof(buf) - 1 - total, &got, 400) !=
+            PMX_OK) {
+            break;
+        }
+        total += got;
+        buf[total] = '\0';
+        if (strstr(buf, "\nEND") != NULL || strstr(buf, "\rEND") != NULL) {
+            break;
+        }
+    }
+    buf[total] = '\0';
+    pmx_socket_close(s);
+    return pmx_ovpn_parse_state(buf, out);
 }

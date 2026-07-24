@@ -13,6 +13,7 @@ set(PMX_TESTS
     test_netpath
     test_vpn
     test_proc
+    test_nat
 )
 
 foreach(t ${PMX_TESTS})

@@ -21,6 +21,7 @@ set(PMX_CORE_SOURCES
     pmx_proc.c
     pmx_lockdown.c
     pmx_relay.c
+    pmx_nat.c
     pmx_engine.c
 )
 

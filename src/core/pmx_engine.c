@@ -218,13 +218,37 @@ pmx_decision pmx_resolve_with_profile(const pmx_profile *pf,
     case PMX_ACTION_BLOCK:
         d.verdict = PMX_VERDICT_BLOCK;
         break;
-    case PMX_ACTION_PROXY:
+    case PMX_ACTION_PROXY: {
         d.verdict = PMX_VERDICT_PROXY;
         d.target_kind = chosen->target_kind;
         d.target_id = chosen->target_id;
         pmx_profile_target_label(pf, chosen->target_kind, chosen->target_id,
                                  d.via_label, sizeof(d.via_label));
+
+        /* Resolve the concrete endpoint for the redirection backend. */
+        if (chosen->target_kind == PMX_TARGET_PROXY) {
+            const pmx_proxy *p = pmx_profile_find_proxy_c(pf, chosen->target_id);
+            if (p != NULL && p->enabled) {
+                d.via_proxy = *p;
+                d.has_via_proxy = true;
+                d.via_hop_count = 1;
+            }
+        } else if (chosen->target_kind == PMX_TARGET_CHAIN) {
+            const pmx_chain *c = pmx_profile_find_chain_c(pf, chosen->target_id);
+            if (c != NULL && c->enabled && c->hop_count > 0) {
+                d.via_hop_count = c->hop_count;
+                const pmx_proxy *first =
+                    pmx_profile_find_proxy_c(pf, c->hops[0]);
+                /* Only a single-hop chain is directly usable; multi-hop is
+                 * reported so the backend can refuse rather than under-proxy. */
+                if (first != NULL && first->enabled && c->hop_count == 1) {
+                    d.via_proxy = *first;
+                    d.has_via_proxy = true;
+                }
+            }
+        }
         break;
+    }
     default:
         break;
     }

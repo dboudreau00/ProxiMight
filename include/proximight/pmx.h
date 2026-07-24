@@ -25,6 +25,7 @@
 #include "proximight/pmx_vpn.h"
 #include "proximight/pmx_proc.h"
 #include "proximight/pmx_relay.h"
+#include "proximight/pmx_nat.h"
 #include "proximight/pmx_backend.h"
 #include "proximight/pmx_lockdown.h"
 #include "proximight/pmx_engine.h"

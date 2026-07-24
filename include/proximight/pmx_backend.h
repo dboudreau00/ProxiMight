@@ -16,6 +16,7 @@
 #define PROXIMIGHT_PMX_BACKEND_H
 
 #include "proximight/pmx_rule.h" /* pmx_target_kind */
+#include "proximight/pmx_proxy.h"
 
 PMX_BEGIN_DECLS
 
@@ -47,6 +48,18 @@ typedef struct pmx_decision {
     pmx_id target_id;               /* proxy/chain id when verdict==PROXY */
     char via_label[PMX_MAX_LABEL];  /* proxy/chain label, for display     */
     char rule_name[PMX_MAX_NAME];   /* the rule that decided (or "Default")*/
+
+    /* The concrete proxy to hand to the relay when verdict == PROXY. A
+     * redirection backend runs on its own thread and must not reach into the
+     * profile, so the resolved endpoint travels with the decision.
+     *
+     * via_hop_count > 1 means the target is a multi-hop chain. The relay only
+     * traverses a single proxy today, so backends must NOT quietly use hop 1 —
+     * proxying through fewer hops than the user asked for is a privacy
+     * misrepresentation. Fail closed instead. */
+    bool has_via_proxy;
+    pmx_proxy via_proxy;
+    size_t via_hop_count;
 } pmx_decision;
 
 typedef struct pmx_backend_caps {

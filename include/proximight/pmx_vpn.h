@@ -169,6 +169,34 @@ void pmx_vpn_runner_poll(pmx_vpn_runner *r);
 pmx_vpn_state pmx_vpn_runner_state(pmx_vpn_runner *r, pmx_id vpn_id);
 const char *pmx_vpn_runner_message(pmx_vpn_runner *r, pmx_id vpn_id);
 
+/* ---- handshake verification -------------------------------------------- */
+/*
+ * "The client process is alive" is not the same as "the tunnel carries
+ * traffic". These read the real evidence:
+ *   WireGuard : `wg show <iface> dump` -> latest handshake time + rx/tx bytes
+ *   OpenVPN   : the --management socket's `state` reply -> CONNECTED + local IP
+ */
+typedef struct pmx_vpn_status {
+    bool verified;  /* we managed to query at all                    */
+    bool connected; /* the evidence says the tunnel is actually up    */
+    uint64_t rx_bytes;
+    uint64_t tx_bytes;
+    uint64_t last_handshake_epoch; /* WireGuard; 0 = never            */
+    char assigned_ip[PMX_MAX_IP];  /* OpenVPN local address           */
+    char detail[PMX_MAX_MSG];
+} pmx_vpn_status;
+
+/* Pure parsers (unit tested; no I/O). `now_epoch` lets the WireGuard one decide
+ * whether the last handshake is recent enough to call the link up. */
+pmx_status pmx_wg_parse_dump(const char *text, uint64_t now_epoch,
+                             pmx_vpn_status *out);
+pmx_status pmx_ovpn_parse_state(const char *text, pmx_vpn_status *out);
+
+/* Live query for a tunnel this runner started. */
+pmx_status pmx_vpn_query_status(pmx_vpn_runner *r, const pmx_vpn *v,
+                                const pmx_vpn_client *client,
+                                pmx_vpn_status *out);
+
 PMX_END_DECLS
 
 #endif /* PROXIMIGHT_PMX_VPN_H */

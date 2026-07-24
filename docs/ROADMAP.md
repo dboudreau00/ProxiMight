@@ -115,22 +115,43 @@ increment.
 **Not done:** ProxiMight does not implement tunnel crypto and never will — it
 drives the vendor clients, the same rule as not bundling WinDivert.
 
-## 🔜 Phase 1c — the packet rewrite (last mile)
+## 🔶 Phase 1c — the packet rewrite (written, not yet proven on the wire)
 
-Everything for proxying now exists except the NAT itself. What remains is a
-second handle at `WINDIVERT_LAYER_NETWORK` that:
+The redirect path is now implemented end to end:
 
-1. on the outbound SYN of a flow the engine said to `PROXY`, calls
-   `pmx_relay_register(relay, src_port, real_host, real_port, &proxy)`;
-2. rewrites the destination to `127.0.0.1:<relay port>` and recomputes checksums
-   with `WinDivertHelperCalcChecksums()`;
-3. rewrites the reverse path so replies appear to come from the original
-   destination, keyed by source port.
+1. The SOCKET layer decides a flow should be proxied and — while it still has
+   the source port — registers the real destination and proxy with the relay
+   (`pmx_relay_register`) and the NAT table (`pmx_nat_add`), then lets the SYN
+   out.
+2. A second handle at `WINDIVERT_LAYER_NETWORK` rewrites that flow so both
+   endpoints are loopback (`127.0.0.1:<sport>` → `127.0.0.1:<relay>`), and
+   rewrites replies back to look like they came from the original destination.
+   Checksums are redone with `WinDivertHelperCalcChecksums()`.
+3. The relay performs the proxy handshake and splices the bytes.
 
-That rewrite is the one piece that cannot be verified without the driver and a
-live machine, so it is deliberately not written blind. Once it lands,
-`caps.real` flips to true and the "not redirecting real traffic" banner goes
-away.
+The capture filter is scoped so ProxiMight can never recapture its own injected
+packets — the outbound clause excludes traffic already bound for loopback, and
+the inbound clause matches only replies from the relay port. Without that, the
+rewrite loops forever.
+
+**What is and isn't verified.** The NAT table (`test_nat`) and the relay
+(`test_relay`, through a real SOCKS5 server) are covered by tests, and the whole
+thing compiles against the real WinDivert headers. The *on-the-wire* behaviour —
+whether Windows accepts the rewritten loopback packets exactly as intended — has
+not been observed, because that needs an elevated run gating live traffic. Until
+someone confirms it on a real machine, `caps.real` stays **false** and the UI
+keeps its "not redirecting real traffic" banner. See SETUP-WINDIVERT.md for a
+low-risk way to try it.
+
+**Refusals are deliberate.** A multi-hop chain is *not* silently proxied through
+its first hop — under-proxying misrepresents the protection the user asked for,
+so those flows fail closed instead. Same for IPv6, which the rewrite does not
+handle yet.
+
+### Remaining for Phase 1c to be "done"
+- Confirm the rewrite on a live elevated run; flip `caps.real`.
+- Carry multi-hop chains in the relay (successive handshakes hop→hop).
+- IPv6, and UDP (SOCKS5 UDP associate).
 
 ## 🔜 Phase 2 — Windows kill-switch (WFP)
 
