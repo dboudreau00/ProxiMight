@@ -1033,8 +1033,11 @@ pmx_status pmx_profile_load(pmx_profile *pf, const char *path) {
     if (looks_sealed((const unsigned char *)buf, len)) {
         uint32_t ver = get_u32le((const unsigned char *)buf + 8);
         uint32_t plen = get_u32le((const unsigned char *)buf + 12);
-        if (ver != PMX_SEAL_VERSION ||
-            (size_t)plen + PMX_SEAL_HEADER > len) {
+        /* looks_sealed() guaranteed len >= PMX_SEAL_HEADER, so the subtraction
+         * is safe and avoids overflowing plen + PMX_SEAL_HEADER (which on a
+         * 32-bit size_t could wrap and let an over-long payload past the check
+         * into pmx_protect_unseal). */
+        if (ver != PMX_SEAL_VERSION || plen > len - PMX_SEAL_HEADER) {
             free(buf);
             PMX_LOGE("Profile %s has an unrecognized or truncated sealed header.",
                      path);

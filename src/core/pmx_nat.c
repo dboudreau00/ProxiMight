@@ -87,7 +87,20 @@ pmx_status pmx_nat_add(pmx_nat *n, uint32_t src_addr, pmx_port src_port,
         }
     }
     if (slot == NULL) {
-        /* Full: evict the oldest rather than refusing to redirect. */
+        /* Full: evict the oldest rather than refusing to redirect.
+         *
+         * LEAK RISK (redirect path, currently unverified on the wire): for
+         * long-lived flows the oldest entry by created_ms is an ACTIVE
+         * connection. Evicting it means wd_net_pump's pmx_nat_find() misses, so
+         * that flow's packets stop being rewritten and egress DIRECT to the real
+         * destination — a silent proxy bypass. This triggers only above `capacity`
+         * concurrent flows (1024 in the WinDivert backend), but it contradicts the
+         * project's "fail closed rather than under-proxy" rule. Recommended fix:
+         * reclaim an EXPIRED slot here, and if the table is full of live entries
+         * FAIL (PMX_ERR_STATE) so the socket layer blocks the NEW connection
+         * instead of un-proxying an old one; pair it with removing a flow's NAT
+         * entry when its relay connection ends, so dead entries don't wedge the
+         * table. See docs/PRIVACY-SECURITY.md. */
         nat_slot *oldest = NULL;
         for (size_t i = 0; i < n->capacity; i++) {
             if (oldest == NULL ||

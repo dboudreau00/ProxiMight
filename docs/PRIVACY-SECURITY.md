@@ -66,6 +66,20 @@ with anything real.
    IPv6-block flags, but they are only meaningful once a real firewall backend
    is wired in.
 
+5. **Redirect-path NAT eviction can bypass the proxy under heavy load.** The
+   WinDivert redirect path (still unverified on the wire; `caps.real == false`)
+   keeps a per-flow NAT table of 1024 entries. When it fills, `pmx_nat_add`
+   currently **evicts the oldest entry** — which for long-lived connections is an
+   *active* one. An evicted flow stops being rewritten and egresses **direct to
+   the real destination**, unproxied. It takes >1024 concurrent proxied flows in
+   a 120 s window (plausible for a torrent client or crawler), and it contradicts
+   the "fail closed rather than under-proxy" rule. The socket layer now fails
+   closed if relay/NAT registration *reports* failure, but eviction reports
+   success — so the real fix is to make the NAT table fail closed when full of
+   live entries and to drop a flow's entry when its relay connection ends. Until
+   then, treat the redirect path as leaky under high connection churn. Tracked at
+   the eviction site in `src/core/pmx_nat.c`.
+
 ## VPN configs — a deliberate exception to the plaintext problem
 
 Proxy passwords are stored in the profile in cleartext (issue 1 above). VPN
