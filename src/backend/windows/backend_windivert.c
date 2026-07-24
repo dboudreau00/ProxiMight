@@ -351,6 +351,15 @@ static void wd_net_pump(void *arg) {
     }
 }
 
+/* Relay close callback: a proxied flow ended, so forget its NAT mapping. Runs
+ * on a relay worker thread; pmx_nat_remove is internally locked. */
+static void wd_on_flow_end(void *user, pmx_port src_port) {
+    wd_impl *im = (wd_impl *)user;
+    if (im != NULL && im->nat != NULL) {
+        pmx_nat_remove(im->nat, src_port);
+    }
+}
+
 static pmx_status wd_start(pmx_backend *self, const pmx_backend_config *cfg) {
     wd_impl *im = (wd_impl *)self->impl;
     if (wd_running(im)) {
@@ -402,6 +411,12 @@ static pmx_status wd_start(pmx_backend *self, const pmx_backend_config *cfg) {
         WinDivertClose(h);
         return PMX_ERR_NO_MEMORY;
     }
+    /* When a relayed flow ends, drop its NAT entry so the table doesn't wedge
+     * with dead connections — that is what lets pmx_nat_add fail closed on a
+     * full table instead of evicting (and silently un-proxying) a live flow.
+     * Safe against teardown: wd_stop() calls pmx_relay_stop() (which joins every
+     * worker, so no callback is in flight) BEFORE pmx_nat_destroy(). */
+    pmx_relay_set_close_cb(im->relay, wd_on_flow_end, im);
 
     /* Narrow enough that our own injected packets can never be recaptured:
      * outbound traffic not already bound for loopback, and replies from the

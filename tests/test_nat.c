@@ -57,19 +57,37 @@ int main(void) {
 
     pmx_nat_destroy(n);
 
-    /* Capacity pressure: evict the oldest rather than refuse to redirect. */
+    /* Capacity pressure: NEVER evict a live entry. Evicting the oldest would be a
+     * leak — for a long-lived flow the oldest entry is an ACTIVE connection, and
+     * dropping its mapping sends its packets out unproxied. A full table of live
+     * flows fails closed (block the new connection); expired slots and
+     * explicitly-removed slots (a flow whose relay connection ended) reclaim. */
     pmx_nat *small = pmx_nat_create(2, 60000);
     CHECK(small != NULL);
     if (small != NULL) {
         CHECK(pmx_nat_add(small, local, 100, IP(8, 8, 8, 8), 53, 1000) == PMX_OK);
-        CHECK(pmx_nat_add(small, local, 101, IP(8, 8, 4, 4), 53, 2000) == PMX_OK);
-        CHECK(pmx_nat_add(small, local, 102, IP(9, 9, 9, 9), 53, 3000) == PMX_OK);
-        CHECK(pmx_nat_count(small) <= 2);
-        /* The newest must have survived. */
-        CHECK(pmx_nat_find(small, 102, 3100, &e));
+        CHECK(pmx_nat_add(small, local, 101, IP(8, 8, 4, 4), 53, 1000) == PMX_OK);
+
+        /* Full of LIVE entries -> fail closed, both originals left intact. */
+        CHECK(pmx_nat_add(small, local, 102, IP(9, 9, 9, 9), 53, 2000) ==
+              PMX_ERR_STATE);
+        CHECK_EQ_INT(pmx_nat_count(small), 2);
+        CHECK(pmx_nat_find(small, 100, 2000, &e));
+        CHECK_EQ_INT(e.orig_dst_addr, IP(8, 8, 8, 8));
+        CHECK(pmx_nat_find(small, 101, 2000, &e));
+        CHECK(!pmx_nat_find(small, 102, 2000, &e));
+
+        /* A removed flow (its relay connection ended) frees a slot immediately. */
+        pmx_nat_remove(small, 100);
+        CHECK(pmx_nat_add(small, local, 102, IP(9, 9, 9, 9), 53, 2100) == PMX_OK);
+        CHECK(pmx_nat_find(small, 102, 2200, &e));
         CHECK_EQ_INT(e.orig_dst_addr, IP(9, 9, 9, 9));
-        /* The oldest must be the one that went. */
-        CHECK(!pmx_nat_find(small, 100, 3100, &e));
+
+        /* An expired entry's slot is reclaimable too (past the 60s TTL). */
+        CHECK(pmx_nat_add(small, local, 103, IP(1, 2, 3, 4), 53, 70000) == PMX_OK);
+        CHECK(pmx_nat_find(small, 103, 70100, &e));
+        CHECK_EQ_INT(e.orig_dst_addr, IP(1, 2, 3, 4));
+
         pmx_nat_destroy(small);
     }
 

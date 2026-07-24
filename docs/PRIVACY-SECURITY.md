@@ -66,19 +66,22 @@ with anything real.
    IPv6-block flags, but they are only meaningful once a real firewall backend
    is wired in.
 
-5. **Redirect-path NAT eviction can bypass the proxy under heavy load.** The
+5. **Redirect-path NAT table now fails closed instead of evicting (fixed).** The
    WinDivert redirect path (still unverified on the wire; `caps.real == false`)
-   keeps a per-flow NAT table of 1024 entries. When it fills, `pmx_nat_add`
-   currently **evicts the oldest entry** — which for long-lived connections is an
-   *active* one. An evicted flow stops being rewritten and egresses **direct to
-   the real destination**, unproxied. It takes >1024 concurrent proxied flows in
-   a 120 s window (plausible for a torrent client or crawler), and it contradicts
-   the "fail closed rather than under-proxy" rule. The socket layer now fails
-   closed if relay/NAT registration *reports* failure, but eviction reports
-   success — so the real fix is to make the NAT table fail closed when full of
-   live entries and to drop a flow's entry when its relay connection ends. Until
-   then, treat the redirect path as leaky under high connection churn. Tracked at
-   the eviction site in `src/core/pmx_nat.c`.
+   keeps a per-flow NAT table of 1024 entries. It used to **evict the oldest
+   entry** when full — which for long-lived flows is an *active* connection, so
+   the evicted flow stopped being rewritten and egressed **direct to the real
+   destination**, a silent proxy bypass above ~1024 concurrent flows. That is
+   fixed: `pmx_nat_add` now reclaims a free or **expired** slot and, if the table
+   is full of *live* flows, **fails closed** (`PMX_ERR_STATE`) so the socket layer
+   blocks the new connection rather than un-proxying an old one; and the relay
+   drops a flow's NAT entry the moment its connection ends
+   (`pmx_relay_set_close_cb` → `pmx_nat_remove`), so the table doesn't wedge with
+   dead entries. Because the whole redirect path is still unverified on the wire,
+   the exact **TCP teardown** behaviour with prompt entry removal (a stray
+   teardown packet vs. a delayed close on the app side) should be confirmed during
+   the elevated wire test; the serious mid-stream eviction leak is gone either
+   way. Covered by `test_nat`.
 
 ## VPN configs — a deliberate exception to the plaintext problem
 

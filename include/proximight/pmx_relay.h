@@ -49,6 +49,15 @@ pmx_status pmx_relay_register(pmx_relay *r, pmx_port src_port,
                               const char *dst_host, pmx_port dst_port,
                               const pmx_proxy *chain, size_t chain_len);
 
+/* Optional: invoked (on a relay worker thread) when a relayed connection ends,
+ * with the source port it was registered under. The backend uses this to drop
+ * the flow's NAT entry so the table isn't wedged by dead connections — which is
+ * what lets pmx_nat_add fail closed on a full table instead of evicting (and
+ * silently un-proxying) a live flow. Set it before traffic starts; the callback
+ * must be cheap and must not call back into the relay. */
+typedef void (*pmx_relay_close_cb)(void *user, pmx_port src_port);
+void pmx_relay_set_close_cb(pmx_relay *r, pmx_relay_close_cb cb, void *user);
+
 /* Connections currently being relayed. */
 size_t pmx_relay_active(pmx_relay *r);
 

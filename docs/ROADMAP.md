@@ -156,7 +156,11 @@ traversed.
 **Refusals are deliberate.** Chain resolution is all-or-nothing: if any hop is
 missing or disabled, the flow fails closed rather than going out through fewer
 hops than asked for. Under-proxying misrepresents the user's protection, which
-is worse than not proxying. IPv6 is refused the same way.
+is worse than not proxying. IPv6 is refused the same way. The socket layer also
+fails closed if relay/NAT **registration** fails, and the NAT table fails closed
+when it is full of live flows (reclaiming only free/expired slots, and dropping
+a flow's entry as soon as its relay connection ends) rather than evicting — and
+so silently un-proxying — an active connection. See `docs/PRIVACY-SECURITY.md`.
 
 ### Remaining for Phase 1c to be "done"
 - Confirm the rewrite on a live elevated run; flip `caps.real`.

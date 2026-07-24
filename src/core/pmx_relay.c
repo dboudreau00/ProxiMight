@@ -28,6 +28,7 @@ typedef struct relay_entry {
 typedef struct relay_conn {
     pmx_relay *relay;
     pmx_socket client;
+    pmx_port src_port; /* the flow's source port == NAT key, for the close cb */
     char dst_host[PMX_MAX_HOST];
     pmx_port dst_port;
     pmx_proxy chain[PMX_MAX_CHAIN_HOPS];
@@ -43,6 +44,10 @@ struct pmx_relay {
     pmx_mutex *mutex;
     pmx_thread *accept_thread;
     bool running;
+
+    /* Set once before traffic starts; read by worker threads. */
+    pmx_relay_close_cb close_cb;
+    void *close_user;
 
     relay_entry pending[PMX_RELAY_MAX_PENDING];
     size_t pending_count;
@@ -198,6 +203,9 @@ static void relay_conn_worker(void *arg) {
         r->stat_failed++;
         rc->done = true;
         pmx_mutex_unlock(r->mutex);
+        if (r->close_cb != NULL) {
+            r->close_cb(r->close_user, rc->src_port);
+        }
         return;
     }
 
@@ -247,6 +255,9 @@ static void relay_conn_worker(void *arg) {
     pmx_mutex_lock(r->mutex);
     rc->done = true;
     pmx_mutex_unlock(r->mutex);
+    if (r->close_cb != NULL) {
+        r->close_cb(r->close_user, rc->src_port);
+    }
 }
 
 static void relay_accept_worker(void *arg) {
@@ -285,6 +296,7 @@ static void relay_accept_worker(void *arg) {
         }
         rc->relay = r;
         rc->client = client;
+        rc->src_port = e.src_port; /* == peer_port; the NAT key for this flow */
         pmx_strlcpy(rc->dst_host, e.dst_host, sizeof(rc->dst_host));
         rc->dst_port = e.dst_port;
         for (size_t i = 0; i < e.chain_len; i++) {
@@ -400,6 +412,15 @@ void pmx_relay_stop(pmx_relay *r) {
 }
 
 pmx_port pmx_relay_port(const pmx_relay *r) { return r ? r->port : 0; }
+
+void pmx_relay_set_close_cb(pmx_relay *r, pmx_relay_close_cb cb, void *user) {
+    if (r == NULL) {
+        return;
+    }
+    /* Set once before the pumps start; workers read it without locking. */
+    r->close_cb = cb;
+    r->close_user = user;
+}
 
 size_t pmx_relay_active(pmx_relay *r) {
     if (r == NULL) {
