@@ -27,6 +27,11 @@ typedef struct pmx_profile_settings {
     bool demo_traffic;      /* stub backend: generate synthetic flows          */
     int demo_interval_ms;
     pmx_check_opts check;   /* checker defaults for this profile               */
+
+    /* Optional overrides for the vendor VPN clients. Empty = auto-detect from
+     * the standard install locations. The binaries are never vendored. */
+    char wireguard_path[PMX_MAX_PATH];
+    char openvpn_path[PMX_MAX_PATH];
 } pmx_profile_settings;
 
 typedef struct pmx_profile {

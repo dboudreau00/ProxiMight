@@ -106,6 +106,34 @@ pmx_status pmx_vpn_sniff(const char *text, pmx_vpn_kind *out_kind);
 /* PMX_OK when the config is usable; otherwise *why explains. */
 pmx_status pmx_vpn_validate(const pmx_vpn *v, char *why, size_t why_size);
 
+/* ---- vendor client discovery ------------------------------------------- */
+/*
+ * ProxiMight does not implement tunnel crypto; it drives the vendor client as a
+ * child process (the same posture as not bundling a redirection driver). These
+ * binaries are installed normally by the user — they are NOT vendored into the
+ * repo — so we locate them at runtime and let Settings override the path.
+ *
+ *   WireGuard : C:\Program Files\WireGuard\wireguard.exe
+ *               (tunnel up  -> wireguard.exe /installtunnelservice <conf>)
+ *   OpenVPN   : C:\Program Files\OpenVPN\bin\openvpn.exe   (Community edition,
+ *               which exposes the --management control socket)
+ */
+typedef struct pmx_vpn_client {
+    bool found;
+    char path[PMX_MAX_PATH];
+} pmx_vpn_client;
+
+/* Locate the client that would bring a tunnel of this kind up. `override_path`
+ * (may be NULL/empty) is tried first, then the standard install locations. */
+pmx_status pmx_vpn_client_detect(pmx_vpn_kind kind, const char *override_path,
+                                 pmx_vpn_client *out);
+
+/* The command ProxiMight would run to bring `v` up, for display/diagnostics.
+ * Writing it out makes the "we drive a vendor client" contract inspectable
+ * rather than magic. */
+pmx_status pmx_vpn_bringup_command(const pmx_vpn *v, const pmx_vpn_client *client,
+                                   char *out, size_t cap);
+
 PMX_END_DECLS
 
 #endif /* PROXIMIGHT_PMX_VPN_H */

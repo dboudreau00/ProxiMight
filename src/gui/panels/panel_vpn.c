@@ -182,6 +182,79 @@ void panel_vpn(gui_app *app) {
              t->accent);
     gui_vspace(12 * s);
 
+    /* ---- vendor client status ---- */
+    if (gui_card_begin("##vpnclients", 0)) {
+        gui_section_header(GUI_ICON_GEAR, "VPN clients",
+                           "ProxiMight drives these; it does not implement "
+                           "tunnel crypto. Install them normally — they are not "
+                           "bundled.");
+        gui_vspace(8 * s);
+
+        struct {
+            pmx_vpn_kind kind;
+            const char *name;
+            char *override_buf;
+            size_t override_cap;
+            const char *install;
+        } clients[2] = {
+            {PMX_VPN_WIREGUARD, "WireGuard", pf->settings.wireguard_path,
+             sizeof(pf->settings.wireguard_path),
+             "winget install --id WireGuard.WireGuard -e"},
+            {PMX_VPN_OPENVPN, "OpenVPN (Community)", pf->settings.openvpn_path,
+             sizeof(pf->settings.openvpn_path),
+             "winget install --id OpenVPNTechnologies.OpenVPN -e"},
+        };
+
+        for (int i = 0; i < 2; i++) {
+            igPushID_Int(i + 900);
+            pmx_vpn_client c;
+            pmx_vpn_client_detect(clients[i].kind, clients[i].override_buf, &c);
+
+            gui_status_pill(clients[i].name, c.found ? t->ok : t->text_faint);
+            igSameLine(0, 10 * s);
+            if (c.found) {
+                igPushStyleColor_Vec4(ImGuiCol_Text, v4(t->text_dim[0],
+                                                        t->text_dim[1],
+                                                        t->text_dim[2], 1));
+                igTextUnformatted(c.path, NULL);
+                igPopStyleColor(1);
+            } else {
+                igTextDisabled("not installed — %s", clients[i].install);
+            }
+            gui_vspace(2 * s);
+            gui_field_label("Override path (blank = auto-detect)");
+            gui_input_text("##clientpath", "e.g. C:\\Program Files\\...",
+                           clients[i].override_buf, clients[i].override_cap,
+                           false);
+            gui_vspace(8 * s);
+            igPopID();
+        }
+
+        /* Show exactly what would be run for the selected tunnel. */
+        pmx_vpn *sel_for_cmd = pmx_profile_find_vpn(pf, app->sel_vpn);
+        if (sel_for_cmd != NULL && sel_for_cmd->config_path[0] != '\0') {
+            pmx_vpn_client c;
+            pmx_vpn_client_detect(sel_for_cmd->kind,
+                                  sel_for_cmd->kind == PMX_VPN_WIREGUARD
+                                      ? pf->settings.wireguard_path
+                                      : pf->settings.openvpn_path,
+                                  &c);
+            char cmd[PMX_MAX_PATH + 160];
+            if (pmx_vpn_bringup_command(sel_for_cmd, &c, cmd, sizeof(cmd)) ==
+                PMX_OK) {
+                gui_field_label("Bring-up command for the selected tunnel "
+                                "(not run yet — see the roadmap)");
+                igPushStyleColor_Vec4(ImGuiCol_Text,
+                                      v4(t->text_dim[0], t->text_dim[1],
+                                         t->text_dim[2], 1));
+                igTextWrapped("%s", cmd);
+                igPopStyleColor(1);
+            }
+        }
+        gui_card_end();
+    }
+    gui_vspace(12 * s);
+
     if (igBeginTable("##vpncols", 2, 0, v2(0, 0), 0)) {
         igTableSetupColumn("list", ImGuiTableColumnFlags_WidthStretch, 0.40f, 0);
         igTableSetupColumn("edit", ImGuiTableColumnFlags_WidthStretch, 0.60f, 0);

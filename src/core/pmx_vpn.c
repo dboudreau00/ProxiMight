@@ -480,6 +480,85 @@ pmx_status pmx_vpn_load_file(const char *path, pmx_vpn *out) {
     return PMX_OK;
 }
 
+/* ------------------------------------------------- vendor client lookup --- */
+
+static bool file_exists(const char *p) {
+    if (p == NULL || p[0] == '\0') {
+        return false;
+    }
+    FILE *f = fopen(p, "rb");
+    if (f != NULL) {
+        fclose(f);
+        return true;
+    }
+    return false;
+}
+
+pmx_status pmx_vpn_client_detect(pmx_vpn_kind kind, const char *override_path,
+                                 pmx_vpn_client *out) {
+    if (out == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    memset(out, 0, sizeof(*out));
+
+    if (file_exists(override_path)) {
+        out->found = true;
+        pmx_strlcpy(out->path, override_path, sizeof(out->path));
+        return PMX_OK;
+    }
+
+    static const char *const wg_paths[] = {
+        "C:\\Program Files\\WireGuard\\wireguard.exe",
+        "C:\\Program Files (x86)\\WireGuard\\wireguard.exe",
+        "/usr/bin/wg-quick",
+        "/usr/local/bin/wg-quick",
+        "/opt/homebrew/bin/wg-quick",
+    };
+    static const char *const ovpn_paths[] = {
+        "C:\\Program Files\\OpenVPN\\bin\\openvpn.exe",
+        "C:\\Program Files (x86)\\OpenVPN\\bin\\openvpn.exe",
+        "/usr/sbin/openvpn",
+        "/usr/bin/openvpn",
+        "/opt/homebrew/sbin/openvpn",
+    };
+
+    const char *const *list = (kind == PMX_VPN_WIREGUARD) ? wg_paths : ovpn_paths;
+    size_t n = (kind == PMX_VPN_WIREGUARD)
+                   ? sizeof(wg_paths) / sizeof(wg_paths[0])
+                   : sizeof(ovpn_paths) / sizeof(ovpn_paths[0]);
+
+    for (size_t i = 0; i < n; i++) {
+        if (file_exists(list[i])) {
+            out->found = true;
+            pmx_strlcpy(out->path, list[i], sizeof(out->path));
+            return PMX_OK;
+        }
+    }
+    return PMX_ERR_NOT_FOUND;
+}
+
+pmx_status pmx_vpn_bringup_command(const pmx_vpn *v, const pmx_vpn_client *client,
+                                   char *out, size_t cap) {
+    if (v == NULL || out == NULL || cap == 0) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    out[0] = '\0';
+    const char *exe = (client != NULL && client->found) ? client->path
+                                                        : "<vpn client>";
+    if (v->config_path[0] == '\0') {
+        return PMX_ERR_INVALID_ARG;
+    }
+    if (v->kind == PMX_VPN_WIREGUARD) {
+        snprintf(out, cap, "\"%s\" /installtunnelservice \"%s\"", exe,
+                 v->config_path);
+    } else {
+        /* --management gives a control socket to monitor/stop the tunnel. */
+        snprintf(out, cap, "\"%s\" --config \"%s\" --management 127.0.0.1 %u",
+                 exe, v->config_path, 25340u);
+    }
+    return PMX_OK;
+}
+
 pmx_status pmx_vpn_validate(const pmx_vpn *v, char *why, size_t why_size) {
 #define VFAIL(code, text)                                                       \
     do {                                                                        \

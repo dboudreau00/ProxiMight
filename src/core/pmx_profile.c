@@ -574,6 +574,8 @@ pmx_status pmx_profile_to_json(const pmx_profile *pf, char **out) {
     cJSON_AddBoolToObject(ck, "measure_ping", pf->settings.check.measure_ping);
     cJSON_AddStringToObject(ck, "egress_service", pf->settings.check.egress_service);
     cJSON_AddStringToObject(ck, "egress_path", pf->settings.check.egress_path);
+    pmx_json_add_str_if(st, "wireguard_path", pf->settings.wireguard_path);
+    pmx_json_add_str_if(st, "openvpn_path", pf->settings.openvpn_path);
 
     /* lockdown */
     cJSON *ld = cJSON_AddObjectToObject(root, "lockdown");
@@ -703,6 +705,10 @@ pmx_status pmx_profile_from_json(pmx_profile *pf, const char *json) {
         pf->settings.dns_through_proxy = pmx_json_bool(st, "dns_through_proxy", true);
         pf->settings.demo_traffic = pmx_json_bool(st, "demo_traffic", true);
         pf->settings.demo_interval_ms = pmx_json_int(st, "demo_interval_ms", 1500);
+        pmx_json_str_into(st, "wireguard_path", pf->settings.wireguard_path,
+                          sizeof(pf->settings.wireguard_path), "");
+        pmx_json_str_into(st, "openvpn_path", pf->settings.openvpn_path,
+                          sizeof(pf->settings.openvpn_path), "");
         const cJSON *ck = cJSON_GetObjectItemCaseSensitive(st, "check");
         if (ck != NULL) {
             pmx_json_str_into(ck, "probe_host", pf->settings.check.probe_host,
