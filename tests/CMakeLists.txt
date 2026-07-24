@@ -14,6 +14,7 @@ set(PMX_TESTS
     test_vpn
     test_proc
     test_nat
+    test_relay_chain
 )
 
 foreach(t ${PMX_TESTS})

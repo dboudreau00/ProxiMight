@@ -49,16 +49,18 @@ typedef struct pmx_decision {
     char via_label[PMX_MAX_LABEL];  /* proxy/chain label, for display     */
     char rule_name[PMX_MAX_NAME];   /* the rule that decided (or "Default")*/
 
-    /* The concrete proxy to hand to the relay when verdict == PROXY. A
-     * redirection backend runs on its own thread and must not reach into the
-     * profile, so the resolved endpoint travels with the decision.
+    /* The concrete proxy chain to hand to the relay when verdict == PROXY, in
+     * traversal order. A redirection backend runs on its own thread and must
+     * not reach into the profile, so the resolved endpoints travel with the
+     * decision.
      *
-     * via_hop_count > 1 means the target is a multi-hop chain. The relay only
-     * traverses a single proxy today, so backends must NOT quietly use hop 1 —
-     * proxying through fewer hops than the user asked for is a privacy
-     * misrepresentation. Fail closed instead. */
-    bool has_via_proxy;
-    pmx_proxy via_proxy;
+     * via_count == 0 means the target could not be fully resolved (a hop is
+     * missing or disabled). Backends must then FAIL CLOSED — proxying through
+     * fewer hops than the user asked for misrepresents their protection, which
+     * is worse than not proxying at all. via_hop_count is what the target asked
+     * for, so the refusal can say why. */
+    pmx_proxy via_chain[PMX_MAX_CHAIN_HOPS];
+    size_t via_count;
     size_t via_hop_count;
 } pmx_decision;
 

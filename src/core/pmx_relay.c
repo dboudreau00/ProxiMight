@@ -7,7 +7,9 @@
 #include <string.h>
 
 #define PMX_RELAY_MAX_CONNS 64
-#define PMX_RELAY_MAX_PENDING 256
+/* Entries carry a whole proxy chain, so keep the pending table modest — a SYN
+ * only waits here for the milliseconds until the relay accepts it. */
+#define PMX_RELAY_MAX_PENDING 64
 #define PMX_RELAY_ENTRY_TTL_MS 30000
 #define PMX_RELAY_SPLICE_TICK_MS 500 /* how fast a stop() is noticed */
 #define PMX_RELAY_IO_TIMEOUT_MS 10000
@@ -18,7 +20,8 @@ typedef struct relay_entry {
     pmx_port src_port;
     char dst_host[PMX_MAX_HOST];
     pmx_port dst_port;
-    pmx_proxy via;
+    pmx_proxy chain[PMX_MAX_CHAIN_HOPS];
+    size_t chain_len;
     uint64_t added_ms;
 } relay_entry;
 
@@ -27,7 +30,8 @@ typedef struct relay_conn {
     pmx_socket client;
     char dst_host[PMX_MAX_HOST];
     pmx_port dst_port;
-    pmx_proxy via;
+    pmx_proxy chain[PMX_MAX_CHAIN_HOPS];
+    size_t chain_len;
     pmx_thread *thread;
     bool done;
 } relay_conn;
@@ -71,8 +75,9 @@ static void expire_locked(pmx_relay *r) {
 
 pmx_status pmx_relay_register(pmx_relay *r, pmx_port src_port,
                               const char *dst_host, pmx_port dst_port,
-                              const pmx_proxy *via) {
-    if (r == NULL || dst_host == NULL || via == NULL || src_port == 0) {
+                              const pmx_proxy *chain, size_t chain_len) {
+    if (r == NULL || dst_host == NULL || chain == NULL || src_port == 0 ||
+        chain_len == 0 || chain_len > PMX_MAX_CHAIN_HOPS) {
         return PMX_ERR_INVALID_ARG;
     }
     pmx_mutex_lock(r->mutex);
@@ -96,7 +101,10 @@ pmx_status pmx_relay_register(pmx_relay *r, pmx_port src_port,
     slot->src_port = src_port;
     pmx_strlcpy(slot->dst_host, dst_host, sizeof(slot->dst_host));
     slot->dst_port = dst_port;
-    slot->via = *via;
+    for (size_t i = 0; i < chain_len; i++) {
+        slot->chain[i] = chain[i];
+    }
+    slot->chain_len = chain_len;
     slot->added_ms = pmx_now_ms();
     pmx_mutex_unlock(r->mutex);
     return PMX_OK;
@@ -154,16 +162,34 @@ static void relay_conn_worker(void *arg) {
     relay_conn *rc = (relay_conn *)arg;
     pmx_relay *r = rc->relay;
 
+    /* Connect to the first hop, then ask each hop to reach the next one, and
+     * the last hop for the real destination. Every handshake rides inside the
+     * tunnel established by the previous one, which is what makes a chain a
+     * chain rather than a sequence of independent hops. */
     pmx_socket up = PMX_INVALID_SOCKET;
-    pmx_status st = pmx_tcp_connect(rc->via.host, rc->via.port,
+    pmx_status st = pmx_tcp_connect(rc->chain[0].host, rc->chain[0].port,
                                     PMX_RELAY_IO_TIMEOUT_MS, &up);
-    if (st == PMX_OK) {
-        st = pmx_proxy_handshake(up, &rc->via, rc->dst_host, rc->dst_port,
+    size_t failed_hop = 0;
+    for (size_t i = 0; st == PMX_OK && i < rc->chain_len; i++) {
+        const char *next_host;
+        pmx_port next_port;
+        if (i + 1 < rc->chain_len) {
+            next_host = rc->chain[i + 1].host;
+            next_port = rc->chain[i + 1].port;
+        } else {
+            next_host = rc->dst_host;
+            next_port = rc->dst_port;
+        }
+        st = pmx_proxy_handshake(up, &rc->chain[i], next_host, next_port,
                                  PMX_RELAY_IO_TIMEOUT_MS);
+        if (st != PMX_OK) {
+            failed_hop = i;
+        }
     }
     if (st != PMX_OK) {
-        PMX_LOGW("[relay] %s:%u via '%s' failed: %s", rc->dst_host,
-                 (unsigned)rc->dst_port, rc->via.label, pmx_status_str(st));
+        PMX_LOGW("[relay] %s:%u failed at hop %zu/%zu ('%s'): %s", rc->dst_host,
+                 (unsigned)rc->dst_port, failed_hop + 1, rc->chain_len,
+                 rc->chain[failed_hop].label, pmx_status_str(st));
         if (up != PMX_INVALID_SOCKET) {
             pmx_socket_close(up);
         }
@@ -175,8 +201,9 @@ static void relay_conn_worker(void *arg) {
         return;
     }
 
-    PMX_LOGD("[relay] %s:%u via '%s' established", rc->dst_host,
-             (unsigned)rc->dst_port, rc->via.label);
+    PMX_LOGD("[relay] %s:%u established through %zu hop(s), first '%s'",
+             rc->dst_host, (unsigned)rc->dst_port, rc->chain_len,
+             rc->chain[0].label);
     pmx_mutex_lock(r->mutex);
     r->stat_ok++;
     pmx_mutex_unlock(r->mutex);
@@ -260,7 +287,10 @@ static void relay_accept_worker(void *arg) {
         rc->client = client;
         pmx_strlcpy(rc->dst_host, e.dst_host, sizeof(rc->dst_host));
         rc->dst_port = e.dst_port;
-        rc->via = e.via;
+        for (size_t i = 0; i < e.chain_len; i++) {
+            rc->chain[i] = e.chain[i];
+        }
+        rc->chain_len = e.chain_len;
 
         bool room;
         pmx_mutex_lock(r->mutex);

@@ -201,27 +201,28 @@ static void wd_pump(void *arg) {
         case PMX_VERDICT_PROXY: {
             pmx_port sport = (pmx_port)addr.Socket.LocalPort;
             bool v4 = !addr.IPv6;
-            if (d.has_via_proxy && im->relay != NULL && im->nat != NULL && v4 &&
+            if (d.via_count > 0 && im->relay != NULL && im->nat != NULL && v4 &&
                 sport != 0) {
                 /* Tell the relay where this connection was really headed, then
                  * let the SYN out — the network pump rewrites it to loopback. */
                 pmx_relay_register(im->relay, sport, f.dst_host, f.dst_port,
-                                   &d.via_proxy);
+                                   d.via_chain, d.via_count);
                 pmx_nat_add(im->nat, addr.Socket.LocalAddr[0], sport,
                             addr.Socket.RemoteAddr[0], f.dst_port, pmx_now_ms());
                 allow = true;
-                PMX_LOGD("[backend:windivert] redirecting %s -> %s:%u via '%s'",
+                PMX_LOGD("[backend:windivert] redirecting %s -> %s:%u via '%s'"
+                         " (%zu hop(s))",
                          f.app_name, f.dst_host, (unsigned)f.dst_port,
-                         d.via_proxy.label);
+                         d.via_chain[0].label, d.via_count);
             } else {
                 /* Under-proxying is worse than not proxying at all: a chain we
                  * can only partially honour must never quietly go out with less
                  * protection than the user asked for. */
-                const char *why = (d.via_hop_count > 1)
-                                      ? "multi-hop chains are not carried by the "
-                                        "relay yet"
-                                  : (!v4) ? "IPv6 is not handled yet"
-                                          : "no usable proxy resolved";
+                const char *why =
+                    (!v4) ? "IPv6 is not handled yet"
+                          : (d.via_hop_count > 0)
+                                ? "a hop in the chain is missing or disabled"
+                                : "no usable proxy resolved";
                 allow = !fail_closed;
                 PMX_LOGW("[backend:windivert] %s -> %s:%u wanted '%s' [%s] but "
                          "cannot be redirected (%s) — %s",

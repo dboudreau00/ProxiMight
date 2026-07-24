@@ -38,11 +38,16 @@ void pmx_relay_stop(pmx_relay *r);
 /* The port the relay is listening on (redirect targets point here). */
 pmx_port pmx_relay_port(const pmx_relay *r);
 
-/* Record the real destination + proxy for a connection that will arrive from
- * `src_port`. Re-registering the same source port replaces the entry. */
+/* Record the real destination and the proxy chain for a connection that will
+ * arrive from `src_port`. Re-registering the same source port replaces the
+ * entry.
+ *
+ * `chain` is traversed in order: the relay connects to chain[0], then asks each
+ * hop to reach the next one, and finally asks the last hop for the real
+ * destination. `chain_len` of 1 is the ordinary single-proxy case. */
 pmx_status pmx_relay_register(pmx_relay *r, pmx_port src_port,
                               const char *dst_host, pmx_port dst_port,
-                              const pmx_proxy *via);
+                              const pmx_proxy *chain, size_t chain_len);
 
 /* Connections currently being relayed. */
 size_t pmx_relay_active(pmx_relay *r);

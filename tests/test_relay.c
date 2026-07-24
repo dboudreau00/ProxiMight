@@ -43,8 +43,12 @@ int main(void) {
     pmx_strlcpy(via.host, "127.0.0.1", sizeof(via.host));
     via.port = socks.port;
     pmx_strlcpy(via.label, "test socks", sizeof(via.label));
-    CHECK(pmx_relay_register(relay, src_port, "127.0.0.1", echo.port, &via) ==
+    CHECK(pmx_relay_register(relay, src_port, "127.0.0.1", echo.port, &via, 1) ==
           PMX_OK);
+    /* A zero-length chain is meaningless and must be refused, not treated as
+     * "go direct". */
+    CHECK(pmx_relay_register(relay, 40000, "127.0.0.1", echo.port, &via, 0) ==
+          PMX_ERR_INVALID_ARG);
 
     /* The "application" connects to the relay from that source port. */
     pmx_socket cli = PMX_INVALID_SOCKET;
