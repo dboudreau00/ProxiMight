@@ -76,8 +76,14 @@ pmx_set_warnings(proximight)
 
 # Ship a console alongside the window in Debug (logs), hide it in Release.
 if(WIN32)
+    # Release builds use the WINDOWS subsystem so no console flashes up. MSVC
+    # then looks for WinMain(), but we have a portable main() — point the entry
+    # point back at the CRT's main startup rather than writing a second entry.
     set_target_properties(proximight PROPERTIES
         WIN32_EXECUTABLE $<CONFIG:RelWithDebInfo,Release>
+    )
+    target_link_options(proximight PRIVATE
+        $<$<CONFIG:RelWithDebInfo,Release>:/ENTRY:mainCRTStartup>
     )
     target_link_libraries(proximight PRIVATE dwmapi comdlg32) # title bar + file dialog
 endif()

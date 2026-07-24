@@ -143,14 +143,20 @@ someone confirms it on a real machine, `caps.real` stays **false** and the UI
 keeps its "not redirecting real traffic" banner. See SETUP-WINDIVERT.md for a
 low-risk way to try it.
 
-**Refusals are deliberate.** A multi-hop chain is *not* silently proxied through
-its first hop — under-proxying misrepresents the protection the user asked for,
-so those flows fail closed instead. Same for IPv6, which the rewrite does not
-handle yet.
+**Multi-hop chains are carried properly.** The relay connects to hop 1, asks each
+hop to reach the next, and asks the last for the real destination — every
+handshake riding inside the tunnel the previous one established
+(`test_relay_chain` proves it through two real SOCKS5 servers). A *redundancy*
+chain is a set of alternatives rather than a path, so only its first hop is
+traversed.
+
+**Refusals are deliberate.** Chain resolution is all-or-nothing: if any hop is
+missing or disabled, the flow fails closed rather than going out through fewer
+hops than asked for. Under-proxying misrepresents the user's protection, which
+is worse than not proxying. IPv6 is refused the same way.
 
 ### Remaining for Phase 1c to be "done"
 - Confirm the rewrite on a live elevated run; flip `caps.real`.
-- Carry multi-hop chains in the relay (successive handshakes hop→hop).
 - IPv6, and UDP (SOCKS5 UDP associate).
 
 ## 🔜 Phase 2 — Windows kill-switch (WFP)
