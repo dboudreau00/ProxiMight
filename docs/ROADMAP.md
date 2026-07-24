@@ -22,24 +22,57 @@ runs, and is exercised by the app or a test.
   view, checker panel, lockdown panel, settings. DPI-aware; native system font.
 - **Stub backend**: demo-traffic generator so the full pipeline is live without
   any driver.
-- **Build/tests**: CMake + presets + VS dev-shell scripts; 4 CTest suites.
+- **Build/tests**: CMake + presets + VS dev-shell scripts; 6 CTest suites.
+
+## ✅ Landed in Phase 1
+
+- **Per-app attribution** (`pmx_procinfo`): resolves a TCP connection to its
+  owning PID and image name/path via `GetExtendedTcpTable` +
+  `QueryFullProcessImageName`. Unit-tested against this process (`test_procinfo`).
+- **End-to-end SOCKS5 proof** (`test_socks_e2e`): stands up a minimal SOCKS5
+  server and an echo server on loopback and pushes real bytes through
+  `pmx_proxy_handshake` — the proxy client is verified on the wire, not just at
+  the encoder level.
+- **WinDivert monitor backend** (gated on the SDK): opens WinDivert's SOCKET
+  layer, which reports each connect with the owning ProcessId, so ProxiMight can
+  show **real applications and real destinations** classified by your rules.
+  Runs in sniff mode — observation only.
+- **CMake SDK auto-detection** (`third_party/windivert` or `PMX_WINDIVERT_DIR`),
+  which stages `WinDivert.dll`/`.sys` next to the executable; falls back to the
+  stub when absent. See `SETUP-WINDIVERT.md`.
+- **Backend switching in Settings** + a `--panel=<name>` startup flag for
+  jumping straight to a panel.
 
 ## 🔶 Not yet real (the honest gaps)
 
-- **No actual traffic redirection.** The stub backend simulates flows; nothing
-  real is proxied yet. `caps.real == false` and the UI says so.
+- **No actual traffic redirection.** With the WinDivert SDK you can now *see*
+  real per-app connections, but nothing is proxied or blocked yet — the handle
+  runs in sniff mode. `caps.real == false` and the UI still says so.
 - **No real firewall enforcement.** Lockdown logs what it *would* block.
 - **HTTPS proxy** (CONNECT over TLS to the proxy) returns `UNSUPPORTED` — needs
   a TLS library.
 - **Credentials are stored in plaintext** in the profile. See `PRIVACY-SECURITY.md`.
 
-## 🔜 Phase 1 — Windows redirection (WinDivert)
+## 🔜 Phase 1b — Windows enforcement (block + proxy)
 
-- Open WinDivert at the NETWORK layer; capture outbound TCP SYNs.
-- Attribute each flow to a PID via `GetExtendedTcpTable` → image name.
-- Relay proxied connections through a local SOCKSifier (small tun2socks-style
-  splice); re-inject DIRECT; drop/RST on BLOCK.
-- Wire `pmx_backend_windivert_create()` and set `caps.real=true, per_app=true`.
+Observation landed; enforcement is what's left. Two concrete pieces:
+
+1. **A synchronous decision path.** Today the engine resolves flows on its pump
+   thread, which is what keeps the profile lock-free. To allow/deny a connect
+   inline, the backend must get a verdict from *its own* thread — add a `decide`
+   callback to `pmx_backend` that the engine services from a mutex-guarded
+   snapshot of the rules (refreshed when the profile changes).
+2. **Enforcement itself.**
+   - `BLOCK` — open the SOCKET-layer handle without `WINDIVERT_FLAG_SNIFF` and
+     simply don't re-send the connect event.
+   - `PROXY` — a second handle at `WINDIVERT_LAYER_NETWORK` that NATs matched
+     connections to a local relay (rewrite dst → `127.0.0.1:relay_port`, keep a
+     map keyed by source port, recompute checksums with
+     `WinDivertHelperCalcChecksums`, rewrite the return path). The relay then
+     runs `pmx_proxy_handshake()` to the chosen proxy/chain and splices bytes.
+
+Then flip `caps.can_block` / `caps.real` to true and the "simulated" banner goes
+away.
 
 ## 🔜 Phase 2 — Windows kill-switch (WFP)
 

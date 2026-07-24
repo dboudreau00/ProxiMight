@@ -6,6 +6,8 @@ set(PMX_TESTS
     test_profile_json
     test_rules
     test_chain_failover
+    test_procinfo
+    test_socks_e2e
 )
 
 foreach(t ${PMX_TESTS})

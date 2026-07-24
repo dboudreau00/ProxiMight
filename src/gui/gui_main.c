@@ -46,10 +46,21 @@ static void ensure_app_dir(char *out, size_t n) {
     pmx_strlcpy(out, appdir, n);
 }
 
-int main(int argc, char **argv) {
-    (void)argc;
-    (void)argv;
+/* Map a --panel=<name> argument to a gui_nav value; -1 if unknown. */
+static int panel_from_name(const char *name) {
+    static const char *const names[GUI_NAV__COUNT] = {
+        "dashboard", "proxies", "rules",    "chains",
+        "connections", "checker", "lockdown", "settings",
+    };
+    for (int i = 0; i < GUI_NAV__COUNT; i++) {
+        if (strcmp(name, names[i]) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
 
+int main(int argc, char **argv) {
     char appdir[PMX_MAX_PATH];
     ensure_app_dir(appdir, sizeof(appdir));
 
@@ -89,6 +100,19 @@ int main(int argc, char **argv) {
         return 1;
     }
     gui_app_apply_theme(app);
+
+    /* Dev/test convenience: open straight to a panel, e.g.
+     *   proximight.exe --panel=settings   */
+    for (int i = 1; i < argc; i++) {
+        if (strncmp(argv[i], "--panel=", 8) == 0) {
+            int nav = panel_from_name(argv[i] + 8);
+            if (nav >= 0) {
+                app->nav = nav;
+            } else {
+                fprintf(stderr, "unknown --panel value: %s\n", argv[i] + 8);
+            }
+        }
+    }
 
     while (!guix_should_close()) {
         pmx_engine_pump(engine);

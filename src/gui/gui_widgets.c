@@ -4,6 +4,7 @@
 #include "gui_imgui.h"
 
 #include <string.h>
+#include <stdio.h>
 
 static const gui_theme *g_theme = NULL;
 static const float kWhite[4] = {1.0f, 1.0f, 1.0f, 1.0f};
@@ -308,8 +309,15 @@ bool gui_card_begin(const char *id, float height) {
     if (height <= 0) {
         flags |= ImGuiChildFlags_AutoResizeY;
     }
-    bool vis = igBeginChild_Str(id, v2(0.0f, height <= 0 ? 0.0f : height), flags, 0);
-    return vis;
+    igBeginChild_Str(id, v2(0.0f, height <= 0 ? 0.0f : height), flags, 0);
+    /* Always return true. imgui requires EndChild() to be called even when
+     * BeginChild() reports the child as culled, and callers use the
+     * `if (gui_card_begin(...)) { ... gui_card_end(); }` shape — returning
+     * false there would skip gui_card_end() and desync the child stack
+     * (symptom: every card after the first renders empty). Content drawn into
+     * a culled child is clipped by imgui anyway, and AutoResizeY needs the
+     * content emitted in order to measure the height. */
+    return true;
 }
 
 void gui_card_end(void) {
@@ -326,10 +334,19 @@ void gui_note(gui_icon_id icon, const char *text, const float color[4]) {
     float x0 = 0, y0 = 0;
     guix_cursor_screen(&x0, &y0);
 
+    /* Derive a stable, unique id from the text so two notes in the same window
+     * don't collide on a shared "##note" id. */
+    unsigned h = 2166136261u;
+    for (const char *p = text; p != NULL && *p != '\0'; ++p) {
+        h = (h ^ (unsigned char)*p) * 16777619u;
+    }
+    char note_id[32];
+    snprintf(note_id, sizeof(note_id), "##note%08x", h);
+
     igPushStyleColor_Vec4(ImGuiCol_ChildBg,
                           v4(color[0], color[1], color[2], t && t->dark ? 0.12f : 0.10f));
     igPushStyleColor_Vec4(ImGuiCol_Border, v4(color[0], color[1], color[2], 0.45f));
-    igBeginChild_Str("##note", v2(0, 0),
+    igBeginChild_Str(note_id, v2(0, 0),
                      ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY |
                          ImGuiChildFlags_AlwaysUseWindowPadding,
                      0);

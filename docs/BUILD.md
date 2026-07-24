@@ -53,6 +53,18 @@ cmake --build --preset macos-debug
 ctest --preset macos-debug
 ```
 
+## Handy runtime flags
+
+Open straight to a panel (useful when iterating on one screen, or for
+screenshot/regression checks):
+
+```bash
+proximight.exe --panel=settings
+```
+
+Valid names: `dashboard`, `proxies`, `rules`, `chains`, `connections`,
+`checker`, `lockdown`, `settings`.
+
 ## What gets built
 
 - `proximight_core` — static engine library.

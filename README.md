@@ -56,6 +56,12 @@ engine and reports the decisions it *would* enforce — so the whole app is
 runnable and testable today while the real redirection backends land behind the
 same contract. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
+**Already real on Windows:** supply the WinDivert SDK and ProxiMight will show
+you **actual per-application connections** — the driver reports the owning
+process for every connect, and each one is classified by your rules live. It
+observes only; it does not proxy or block yet. Setup:
+[`docs/SETUP-WINDIVERT.md`](docs/SETUP-WINDIVERT.md).
+
 > **This tool does not add encryption.** A proxy is not a VPN. ProxiMight only
 > steers traffic to proxies you configure; the privacy you get is the privacy
 > those proxies provide. See [`docs/PRIVACY-SECURITY.md`](docs/PRIVACY-SECURITY.md).

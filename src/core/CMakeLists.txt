@@ -6,6 +6,7 @@ set(PMX_CORE_SOURCES
     pmx_log.c
     pmx_net.c
     pmx_thread.c
+    pmx_procinfo.c
     pmx_socks.c
     pmx_http_connect.c
     pmx_proxy.c
@@ -49,10 +50,42 @@ target_link_libraries(proximight_core PRIVATE pmx::cjson)
 # Platform networking / firewall system libs.
 if(WIN32)
     target_link_libraries(proximight_core PUBLIC ws2_32 iphlpapi)
-    # Uncomment once you drop the WinDivert SDK in third_party/windivert and
-    # define PMX_HAVE_WINDIVERT to enable the real Windows backend:
-    #   target_compile_definitions(proximight_core PRIVATE PMX_HAVE_WINDIVERT)
-    #   target_link_libraries(proximight_core PRIVATE WinDivert)
+
+    # --- Optional: WinDivert SDK (real per-app connection monitoring) --------
+    # We deliberately do NOT bundle the driver: you supply and verify your own
+    # copy. Drop the SDK under third_party/windivert (or point PMX_WINDIVERT_DIR
+    # at it) and re-run CMake. See docs/SETUP-WINDIVERT.md.
+    set(PMX_WINDIVERT_DIR "${CMAKE_SOURCE_DIR}/third_party/windivert"
+        CACHE PATH "Root of an extracted WinDivert SDK")
+    find_path(WINDIVERT_INCLUDE_DIR windivert.h
+        HINTS "${PMX_WINDIVERT_DIR}" "${PMX_WINDIVERT_DIR}/include"
+        NO_DEFAULT_PATH)
+    find_library(WINDIVERT_LIBRARY NAMES WinDivert
+        HINTS "${PMX_WINDIVERT_DIR}" "${PMX_WINDIVERT_DIR}/x64"
+              "${PMX_WINDIVERT_DIR}/lib" "${PMX_WINDIVERT_DIR}/lib/x64"
+        NO_DEFAULT_PATH)
+
+    if(WINDIVERT_INCLUDE_DIR AND WINDIVERT_LIBRARY)
+        message(STATUS "WinDivert SDK found -> real per-app monitoring enabled")
+        message(STATUS "  include: ${WINDIVERT_INCLUDE_DIR}")
+        message(STATUS "  library: ${WINDIVERT_LIBRARY}")
+        target_include_directories(proximight_core PRIVATE ${WINDIVERT_INCLUDE_DIR})
+        target_link_libraries(proximight_core PRIVATE ${WINDIVERT_LIBRARY})
+        target_compile_definitions(proximight_core PRIVATE PMX_HAVE_WINDIVERT)
+
+        # WinDivert.dll and WinDivert64.sys must sit next to the executable.
+        get_filename_component(_wd_libdir "${WINDIVERT_LIBRARY}" DIRECTORY)
+        foreach(_wd_file WinDivert.dll WinDivert64.sys WinDivert32.sys)
+            if(EXISTS "${_wd_libdir}/${_wd_file}")
+                file(COPY "${_wd_libdir}/${_wd_file}"
+                     DESTINATION "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
+                message(STATUS "  staged ${_wd_file} next to the executable")
+            endif()
+        endforeach()
+    else()
+        message(STATUS "WinDivert SDK not found -> using the stub backend "
+                       "(see docs/SETUP-WINDIVERT.md to enable real monitoring)")
+    endif()
 elseif(APPLE)
     target_link_libraries(proximight_core PUBLIC "-framework CoreFoundation")
 endif()

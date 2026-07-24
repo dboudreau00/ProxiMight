@@ -123,6 +123,57 @@ void panel_settings(gui_app *app) {
     }
     gui_vspace(12 * s);
 
+    /* Redirection backend. */
+    if (gui_card_begin("##setbackend", 0)) {
+        gui_section_header(GUI_ICON_ROUTE, "Redirection backend", NULL);
+        gui_vspace(6 * s);
+        pmx_backend *be = pmx_engine_backend(app->engine);
+        char line[200];
+        snprintf(line, sizeof(line),
+                 "Active: %s   •   per-app attribution: %s   •   can block: %s   "
+                 "•   redirects traffic: %s",
+                 be ? be->name : "none",
+                 (be && be->caps.per_app) ? "yes" : "no",
+                 (be && be->caps.can_block) ? "yes" : "no",
+                 (be && be->caps.real) ? "yes" : "no");
+        igPushStyleColor_Vec4(ImGuiCol_Text,
+                              v4(t->text_dim[0], t->text_dim[1], t->text_dim[2], 1));
+        igTextWrapped("%s", line);
+        igPopStyleColor(1);
+        gui_vspace(8 * s);
+
+        if (es.running) {
+            igTextDisabled("Stop the engine to switch backends.");
+        } else {
+            if (gui_secondary_button("Use stub (demo traffic)", GUI_ICON_ROUTE)) {
+                pmx_backend *nb = pmx_backend_stub_create();
+                if (nb != NULL && pmx_engine_set_backend(app->engine, nb) == PMX_OK) {
+                    gui_app_status(app, "Switched to the stub backend.");
+                }
+            }
+            igSameLine(0, 8 * s);
+            if (gui_primary_button("Use platform backend", GUI_ICON_SHIELD)) {
+                pmx_backend *nb = pmx_backend_platform_create();
+                if (nb != NULL && pmx_engine_set_backend(app->engine, nb) == PMX_OK) {
+                    char m[96];
+                    snprintf(m, sizeof(m), "Switched to '%s'.", nb->name);
+                    gui_app_status(app, m);
+                } else {
+                    gui_app_status(app, "Platform backend unavailable.");
+                }
+            }
+        }
+        gui_vspace(8 * s);
+        gui_note(GUI_ICON_SHIELD,
+                 "The platform backend needs the WinDivert SDK at build time and "
+                 "Administrator at run time. Today it observes real per-app "
+                 "connections and classifies them against your rules; it does not "
+                 "proxy or block yet. See docs/SETUP-WINDIVERT.md.",
+                 t->warn);
+        gui_card_end();
+    }
+    gui_vspace(12 * s);
+
     /* Backend + about. */
     if (gui_card_begin("##setabout", 0)) {
         gui_section_header(GUI_ICON_CHAIN, "About ProxiMight", NULL);
