@@ -1,0 +1,107 @@
+<div align="center">
+
+# ProxiMight
+
+**A per-application proxifier for Windows & macOS.**
+Route any app's traffic through SOCKS/HTTPS proxies and proxy chains, with a
+hard-wired lockdown kill-switch so nothing leaks when a proxy drops.
+
+*Written in C. Dear ImGui front-end. Chain-link by design.*
+
+`unaudited · pre-alpha · not for protecting anything you can't afford to lose`
+
+</div>
+
+---
+
+## What it is
+
+ProxiMight is an open re-imagining of [Proxifier](https://www.proxifier.com/): a
+desktop utility that forces network applications — even ones with no proxy
+support of their own — through the proxies **you** choose, decided by rules you
+write **per profile**.
+
+- **Proxy servers** — HTTP, HTTPS, SOCKS4/4a, SOCKS5 (with auth).
+- **Proxification rules** — match by application, target host, and port; act
+  `Proxy` / `Direct` / `Block`. Ordered, first-match-wins, with a Default rule.
+- **Proxy chains** — route through several proxies in sequence, or set up a
+  **redundancy chain** that fails over to a backup when a hop dies.
+- **Proxy checker** — reachability, handshake, latency, and optional egress-IP
+  for every proxy and every hop of a chain.
+- **Lockdown (kill-switch)** — a fail-closed firewall posture: if the active
+  proxy is unreachable, all other egress is blocked so traffic can't leak
+  direct. Policy is per-profile: *fail closed* / *fail to backup* / *fail open*.
+- **Profiles** — everything above is saved per profile (`.pmxprofile`, JSON),
+  importable/exportable and portable.
+- **A GUI that isn't an afterthought** — light & dark themes, drag-and-drop rule
+  ordering, custom chain-link iconography, and a connections/log view.
+
+## Honest status
+
+This is a **scaffold under active construction**, not a finished product. Read
+[`docs/ROADMAP.md`](docs/ROADMAP.md) for exactly what works today.
+
+The genuinely hard part of any proxifier is **per-application traffic
+redirection**, and it is deeply OS-specific and partly gated behind vendor
+approval:
+
+| Platform | Pragmatic path (what we build first) | "Real" path (gated) |
+|---|---|---|
+| **Windows** | [WinDivert](https://github.com/basil00/WinDivert) / [Wintun](https://www.wintun.net/) in user space, PID attribution via the TCP table | WFP kernel callout driver — needs EV code-signing + Microsoft attestation |
+| **macOS** | `pf` + a `utun` device + local SOCKSifier (dev-mode; limited per-app) | NetworkExtension system extension — needs Apple's **special-approval** entitlement + notarization |
+
+ProxiMight ships a **pluggable backend interface** (`pmx_backend`). Out of the
+box it runs on a **stub backend** that exercises the full rule/chain/lockdown
+engine and reports the decisions it *would* enforce — so the whole app is
+runnable and testable today while the real redirection backends land behind the
+same contract. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
+> **This tool does not add encryption.** A proxy is not a VPN. ProxiMight only
+> steers traffic to proxies you configure; the privacy you get is the privacy
+> those proxies provide. See [`docs/PRIVACY-SECURITY.md`](docs/PRIVACY-SECURITY.md).
+
+## Build
+
+You need a C/C++17 toolchain, CMake ≥ 3.24, and (first configure only) internet
+so CMake can fetch GLFW, Dear ImGui, cimgui, and cJSON.
+
+**Windows (Visual Studio 2022 with the "Desktop development with C++" workload):**
+
+```bash
+tools/build.ps1
+```
+
+That script activates the VS developer environment, configures with the
+VS-bundled CMake + Ninja, and builds. Then:
+
+```bash
+tools/run.ps1
+```
+
+Manual CMake works too, from a *Developer PowerShell for VS 2022*:
+
+```bash
+cmake --preset windows-debug
+cmake --build --preset windows-debug
+```
+
+Full details, including macOS, are in [`docs/BUILD.md`](docs/BUILD.md).
+
+## Layout
+
+```
+include/proximight/   Public C headers — the module contracts
+src/core/             Portable C engine: proxies, rules, chains, checker, lockdown, JSON
+src/backend/          Pluggable redirection + firewall backends (stub / windows / macos)
+src/gui/              Dear ImGui (cimgui) front-end; thin C++ GLFW/OpenGL shim
+tests/                CTest unit tests for the core
+docs/                 Research brief, architecture, build, roadmap, privacy notes
+cmake/                Dependency fetching + warning flags
+tools/                build.ps1 / run.ps1 convenience scripts
+```
+
+## License
+
+MIT for ProxiMight's own code. Third-party dependencies keep their own licenses
+(notably **WinDivert is LGPL/GPL** — read [`LICENSE`](LICENSE) before you ship a
+binary that bundles a driver).

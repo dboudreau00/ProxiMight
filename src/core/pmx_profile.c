@@ -1,0 +1,747 @@
+#include "proximight/pmx_profile.h"
+#include "proximight/pmx_log.h"
+#include "pmx_json.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+
+/* Grow a dynamic array by doubling. Used only in functions that return a
+ * pointer (so a failed realloc can bail with NULL). */
+#define PMX_GROW(arrptr, capptr, count, type)                                   \
+    do {                                                                        \
+        if ((count) >= *(capptr)) {                                             \
+            size_t nc = (*(capptr) == 0) ? 8u : (*(capptr) * 2u);               \
+            type *np = (type *)realloc(*(arrptr), nc * sizeof(type));           \
+            if (np == NULL)                                                     \
+                return NULL;                                                    \
+            *(arrptr) = np;                                                     \
+            *(capptr) = nc;                                                     \
+        }                                                                       \
+    } while (0)
+
+/* ---------------------------------------------------------------- lifecycle */
+
+void pmx_profile_init(pmx_profile *pf) {
+    if (pf == NULL) {
+        return;
+    }
+    memset(pf, 0, sizeof(*pf));
+    pf->next_id = 1;
+    pmx_rule_init(&pf->default_rule);
+    pmx_strlcpy(pf->default_rule.name, "Default", sizeof(pf->default_rule.name));
+    pf->default_rule.action = PMX_ACTION_DIRECT;
+    pf->default_rule.target_kind = PMX_TARGET_NONE;
+    pmx_lockdown_policy_defaults(&pf->lockdown);
+    pf->settings.dns_through_proxy = true;
+    pf->settings.demo_traffic = true;
+    pf->settings.demo_interval_ms = 1500;
+    pmx_check_opts_defaults(&pf->settings.check);
+    pmx_strlcpy(pf->label, "New profile", sizeof(pf->label));
+}
+
+void pmx_profile_clear(pmx_profile *pf) {
+    if (pf == NULL) {
+        return;
+    }
+    pf->proxy_count = 0;
+    pf->rule_count = 0;
+    pf->chain_count = 0;
+}
+
+void pmx_profile_free(pmx_profile *pf) {
+    if (pf == NULL) {
+        return;
+    }
+    free(pf->proxies);
+    free(pf->rules);
+    free(pf->chains);
+    memset(pf, 0, sizeof(*pf));
+}
+
+pmx_id pmx_profile_next_id(pmx_profile *pf) {
+    if (pf == NULL) {
+        return PMX_ID_NONE;
+    }
+    if (pf->next_id == PMX_ID_NONE) {
+        pf->next_id = 1;
+    }
+    return pf->next_id++;
+}
+
+/* ------------------------------------------------------------------ proxies */
+
+static pmx_proxy *append_proxy(pmx_profile *pf) {
+    PMX_GROW(&pf->proxies, &pf->proxy_cap, pf->proxy_count, pmx_proxy);
+    pmx_proxy *p = &pf->proxies[pf->proxy_count++];
+    memset(p, 0, sizeof(*p));
+    return p;
+}
+
+pmx_proxy *pmx_profile_add_proxy(pmx_profile *pf) {
+    if (pf == NULL) {
+        return NULL;
+    }
+    pmx_proxy *p = append_proxy(pf);
+    if (p == NULL) {
+        return NULL;
+    }
+    pmx_proxy_init(p);
+    p->id = pmx_profile_next_id(pf);
+    return p;
+}
+
+pmx_proxy *pmx_profile_find_proxy(pmx_profile *pf, pmx_id id) {
+    if (pf == NULL || id == PMX_ID_NONE) {
+        return NULL;
+    }
+    for (size_t i = 0; i < pf->proxy_count; i++) {
+        if (pf->proxies[i].id == id) {
+            return &pf->proxies[i];
+        }
+    }
+    return NULL;
+}
+
+const pmx_proxy *pmx_profile_find_proxy_c(const pmx_profile *pf, pmx_id id) {
+    return pmx_profile_find_proxy((pmx_profile *)pf, id);
+}
+
+pmx_status pmx_profile_remove_proxy(pmx_profile *pf, pmx_id id) {
+    if (pf == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    size_t idx = pf->proxy_count;
+    for (size_t i = 0; i < pf->proxy_count; i++) {
+        if (pf->proxies[i].id == id) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx == pf->proxy_count) {
+        return PMX_ERR_NOT_FOUND;
+    }
+    for (size_t i = idx; i + 1 < pf->proxy_count; i++) {
+        pf->proxies[i] = pf->proxies[i + 1];
+    }
+    pf->proxy_count--;
+
+    /* Purge references from chains so nothing dangles. */
+    for (size_t c = 0; c < pf->chain_count; c++) {
+        pmx_chain *ch = &pf->chains[c];
+        size_t w = 0;
+        for (size_t h = 0; h < ch->hop_count; h++) {
+            if (ch->hops[h] != id) {
+                ch->hops[w++] = ch->hops[h];
+            }
+        }
+        ch->hop_count = w;
+    }
+    /* Flag rules that pointed at it as missing (validate() will surface it). */
+    for (size_t r = 0; r < pf->rule_count; r++) {
+        if (pf->rules[r].target_kind == PMX_TARGET_PROXY &&
+            pf->rules[r].target_id == id) {
+            pf->rules[r].target_id = PMX_ID_NONE;
+        }
+    }
+    return PMX_OK;
+}
+
+/* -------------------------------------------------------------------- rules */
+
+static pmx_rule *append_rule(pmx_profile *pf) {
+    PMX_GROW(&pf->rules, &pf->rule_cap, pf->rule_count, pmx_rule);
+    pmx_rule *r = &pf->rules[pf->rule_count++];
+    memset(r, 0, sizeof(*r));
+    return r;
+}
+
+pmx_rule *pmx_profile_add_rule(pmx_profile *pf) {
+    if (pf == NULL) {
+        return NULL;
+    }
+    pmx_rule *r = append_rule(pf);
+    if (r == NULL) {
+        return NULL;
+    }
+    pmx_rule_init(r);
+    r->id = pmx_profile_next_id(pf);
+    return r;
+}
+
+pmx_rule *pmx_profile_find_rule(pmx_profile *pf, pmx_id id) {
+    if (pf == NULL) {
+        return NULL;
+    }
+    for (size_t i = 0; i < pf->rule_count; i++) {
+        if (pf->rules[i].id == id) {
+            return &pf->rules[i];
+        }
+    }
+    return NULL;
+}
+
+pmx_status pmx_profile_remove_rule(pmx_profile *pf, pmx_id id) {
+    if (pf == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    for (size_t i = 0; i < pf->rule_count; i++) {
+        if (pf->rules[i].id == id) {
+            for (size_t j = i; j + 1 < pf->rule_count; j++) {
+                pf->rules[j] = pf->rules[j + 1];
+            }
+            pf->rule_count--;
+            return PMX_OK;
+        }
+    }
+    return PMX_ERR_NOT_FOUND;
+}
+
+pmx_status pmx_profile_move_rule(pmx_profile *pf, size_t from, size_t to) {
+    if (pf == NULL || from >= pf->rule_count || to >= pf->rule_count) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    if (from == to) {
+        return PMX_OK;
+    }
+    pmx_rule moved = pf->rules[from];
+    if (from < to) {
+        for (size_t i = from; i < to; i++) {
+            pf->rules[i] = pf->rules[i + 1];
+        }
+    } else {
+        for (size_t i = from; i > to; i--) {
+            pf->rules[i] = pf->rules[i - 1];
+        }
+    }
+    pf->rules[to] = moved;
+    return PMX_OK;
+}
+
+/* ------------------------------------------------------------------- chains */
+
+static pmx_chain *append_chain(pmx_profile *pf) {
+    PMX_GROW(&pf->chains, &pf->chain_cap, pf->chain_count, pmx_chain);
+    pmx_chain *c = &pf->chains[pf->chain_count++];
+    memset(c, 0, sizeof(*c));
+    return c;
+}
+
+pmx_chain *pmx_profile_add_chain(pmx_profile *pf) {
+    if (pf == NULL) {
+        return NULL;
+    }
+    pmx_chain *c = append_chain(pf);
+    if (c == NULL) {
+        return NULL;
+    }
+    pmx_chain_init(c);
+    c->id = pmx_profile_next_id(pf);
+    return c;
+}
+
+pmx_chain *pmx_profile_find_chain(pmx_profile *pf, pmx_id id) {
+    if (pf == NULL) {
+        return NULL;
+    }
+    for (size_t i = 0; i < pf->chain_count; i++) {
+        if (pf->chains[i].id == id) {
+            return &pf->chains[i];
+        }
+    }
+    return NULL;
+}
+
+const pmx_chain *pmx_profile_find_chain_c(const pmx_profile *pf, pmx_id id) {
+    return pmx_profile_find_chain((pmx_profile *)pf, id);
+}
+
+pmx_status pmx_profile_remove_chain(pmx_profile *pf, pmx_id id) {
+    if (pf == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    for (size_t i = 0; i < pf->chain_count; i++) {
+        if (pf->chains[i].id == id) {
+            for (size_t j = i; j + 1 < pf->chain_count; j++) {
+                pf->chains[j] = pf->chains[j + 1];
+            }
+            pf->chain_count--;
+            for (size_t r = 0; r < pf->rule_count; r++) {
+                if (pf->rules[r].target_kind == PMX_TARGET_CHAIN &&
+                    pf->rules[r].target_id == id) {
+                    pf->rules[r].target_id = PMX_ID_NONE;
+                }
+            }
+            return PMX_OK;
+        }
+    }
+    return PMX_ERR_NOT_FOUND;
+}
+
+/* ------------------------------------------------------------------ helpers */
+
+void pmx_profile_target_label(const pmx_profile *pf, pmx_target_kind kind,
+                              pmx_id id, char *buf, size_t buf_size) {
+    if (buf == NULL || buf_size == 0) {
+        return;
+    }
+    if (kind == PMX_TARGET_NONE || id == PMX_ID_NONE) {
+        pmx_strlcpy(buf, "\xE2\x80\x94", buf_size); /* em dash */
+        return;
+    }
+    if (kind == PMX_TARGET_PROXY) {
+        const pmx_proxy *p = pmx_profile_find_proxy_c(pf, id);
+        pmx_strlcpy(buf, p != NULL ? p->label : "(missing)", buf_size);
+    } else if (kind == PMX_TARGET_CHAIN) {
+        const pmx_chain *c = pmx_profile_find_chain_c(pf, id);
+        pmx_strlcpy(buf, c != NULL ? c->label : "(missing)", buf_size);
+    } else {
+        pmx_strlcpy(buf, "?", buf_size);
+    }
+}
+
+pmx_status pmx_profile_validate(const pmx_profile *pf, char *msg,
+                                size_t msg_size) {
+#define VFAIL(text)                                                             \
+    do {                                                                        \
+        if (msg != NULL)                                                        \
+            pmx_strlcpy(msg, (text), msg_size);                                 \
+        return PMX_ERR_PARSE;                                                   \
+    } while (0)
+
+    if (pf == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    for (size_t i = 0; i < pf->rule_count; i++) {
+        const pmx_rule *r = &pf->rules[i];
+        if (pmx_port_spec_validate(r->port_spec) != PMX_OK) {
+            VFAIL("a rule has an invalid port spec");
+        }
+        if (r->action == PMX_ACTION_PROXY) {
+            if (r->target_kind == PMX_TARGET_PROXY &&
+                pmx_profile_find_proxy_c(pf, r->target_id) == NULL) {
+                VFAIL("a rule points at a missing proxy");
+            }
+            if (r->target_kind == PMX_TARGET_CHAIN &&
+                pmx_profile_find_chain_c(pf, r->target_id) == NULL) {
+                VFAIL("a rule points at a missing chain");
+            }
+            if (r->target_kind == PMX_TARGET_NONE) {
+                VFAIL("a proxy rule has no target selected");
+            }
+        }
+    }
+    for (size_t c = 0; c < pf->chain_count; c++) {
+        const pmx_chain *ch = &pf->chains[c];
+        for (size_t h = 0; h < ch->hop_count; h++) {
+            if (pmx_profile_find_proxy_c(pf, ch->hops[h]) == NULL) {
+                VFAIL("a chain references a missing proxy");
+            }
+        }
+    }
+    if (msg != NULL && msg_size > 0) {
+        msg[0] = '\0';
+    }
+    return PMX_OK;
+#undef VFAIL
+}
+
+/* ------------------------------------------------------------ seed defaults */
+
+void pmx_profile_seed_defaults(pmx_profile *pf) {
+    if (pf == NULL) {
+        return;
+    }
+    pmx_profile_init(pf);
+    pmx_strlcpy(pf->label, "Default profile", sizeof(pf->label));
+
+    pmx_proxy *tor = pmx_profile_add_proxy(pf);
+    if (tor != NULL) {
+        pmx_strlcpy(tor->label, "Local Tor (SOCKS5)", sizeof(tor->label));
+        tor->type = PMX_PROXY_SOCKS5;
+        pmx_strlcpy(tor->host, "127.0.0.1", sizeof(tor->host));
+        tor->port = 9050;
+        tor->enabled = true;
+    }
+    pmx_proxy *http = pmx_profile_add_proxy(pf);
+    if (http != NULL) {
+        pmx_strlcpy(http->label, "Example HTTP proxy", sizeof(http->label));
+        http->type = PMX_PROXY_HTTP;
+        pmx_strlcpy(http->host, "127.0.0.1", sizeof(http->host));
+        http->port = 8080;
+        http->enabled = false;
+    }
+
+    /* Keep local/LAN traffic direct. */
+    pmx_rule *local = pmx_profile_add_rule(pf);
+    if (local != NULL) {
+        pmx_strlcpy(local->name, "Local & LAN direct", sizeof(local->name));
+        pmx_strlcpy(local->host_pattern,
+                    "localhost;127.*;10.*;192.168.*;*.local",
+                    sizeof(local->host_pattern));
+        local->action = PMX_ACTION_DIRECT;
+        local->target_kind = PMX_TARGET_NONE;
+    }
+
+    /* Route common browsers through the Tor SOCKS proxy. */
+    pmx_rule *browsers = pmx_profile_add_rule(pf);
+    if (browsers != NULL) {
+        pmx_strlcpy(browsers->name, "Browsers via Tor", sizeof(browsers->name));
+        pmx_strlcpy(browsers->app_pattern,
+                    "chrome.exe;firefox.exe;msedge.exe;Google Chrome;firefox",
+                    sizeof(browsers->app_pattern));
+        browsers->action = PMX_ACTION_PROXY;
+        browsers->target_kind = PMX_TARGET_PROXY;
+        browsers->target_id = (tor != NULL) ? tor->id : PMX_ID_NONE;
+    }
+
+    /* The catch-all default: everything else goes direct. */
+    pmx_strlcpy(pf->default_rule.name, "Default", sizeof(pf->default_rule.name));
+    pf->default_rule.action = PMX_ACTION_DIRECT;
+    pf->default_rule.target_kind = PMX_TARGET_NONE;
+}
+
+/* --------------------------------------------------------------- JSON I/O */
+
+static void rule_to_json(cJSON *o, const pmx_rule *r) {
+    cJSON_AddNumberToObject(o, "id", (double)r->id);
+    cJSON_AddStringToObject(o, "name", r->name);
+    cJSON_AddBoolToObject(o, "enabled", r->enabled);
+    pmx_json_add_str_if(o, "app", r->app_pattern);
+    pmx_json_add_str_if(o, "host", r->host_pattern);
+    pmx_json_add_str_if(o, "ports", r->port_spec);
+    cJSON_AddNumberToObject(o, "action", (double)r->action);
+    cJSON_AddNumberToObject(o, "target_kind", (double)r->target_kind);
+    cJSON_AddNumberToObject(o, "target_id", (double)r->target_id);
+}
+
+static void rule_from_json(const cJSON *o, pmx_rule *r) {
+    pmx_rule_init(r);
+    r->id = (pmx_id)pmx_json_int(o, "id", 0);
+    pmx_json_str_into(o, "name", r->name, sizeof(r->name), "Rule");
+    r->enabled = pmx_json_bool(o, "enabled", true);
+    pmx_json_str_into(o, "app", r->app_pattern, sizeof(r->app_pattern), "");
+    pmx_json_str_into(o, "host", r->host_pattern, sizeof(r->host_pattern), "");
+    pmx_json_str_into(o, "ports", r->port_spec, sizeof(r->port_spec), "");
+    r->action = (pmx_action)pmx_json_int(o, "action", PMX_ACTION_DIRECT);
+    r->target_kind =
+        (pmx_target_kind)pmx_json_int(o, "target_kind", PMX_TARGET_NONE);
+    r->target_id = (pmx_id)pmx_json_int(o, "target_id", 0);
+}
+
+pmx_status pmx_profile_to_json(const pmx_profile *pf, char **out) {
+    if (pf == NULL || out == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    *out = NULL;
+    cJSON *root = cJSON_CreateObject();
+    if (root == NULL) {
+        return PMX_ERR_NO_MEMORY;
+    }
+    cJSON_AddStringToObject(root, "format", PMX_PROFILE_FORMAT);
+    cJSON_AddNumberToObject(root, "version", PMX_PROFILE_VERSION);
+    cJSON_AddStringToObject(root, "label", pf->label);
+    cJSON_AddNumberToObject(root, "next_id", (double)pf->next_id);
+
+    /* settings */
+    cJSON *st = cJSON_AddObjectToObject(root, "settings");
+    cJSON_AddBoolToObject(st, "dns_through_proxy", pf->settings.dns_through_proxy);
+    cJSON_AddBoolToObject(st, "demo_traffic", pf->settings.demo_traffic);
+    cJSON_AddNumberToObject(st, "demo_interval_ms", pf->settings.demo_interval_ms);
+    cJSON *ck = cJSON_AddObjectToObject(st, "check");
+    cJSON_AddStringToObject(ck, "probe_host", pf->settings.check.probe_host);
+    cJSON_AddNumberToObject(ck, "probe_port", pf->settings.check.probe_port);
+    cJSON_AddNumberToObject(ck, "timeout_ms", pf->settings.check.timeout_ms);
+    cJSON_AddBoolToObject(ck, "measure_egress_ip",
+                          pf->settings.check.measure_egress_ip);
+    cJSON_AddStringToObject(ck, "egress_service", pf->settings.check.egress_service);
+    cJSON_AddStringToObject(ck, "egress_path", pf->settings.check.egress_path);
+
+    /* lockdown */
+    cJSON *ld = cJSON_AddObjectToObject(root, "lockdown");
+    cJSON_AddNumberToObject(ld, "mode", (double)pf->lockdown.mode);
+    cJSON_AddBoolToObject(ld, "block_until_verified",
+                          pf->lockdown.block_until_verified);
+    cJSON_AddBoolToObject(ld, "block_dns_leak", pf->lockdown.block_dns_leak);
+    cJSON_AddBoolToObject(ld, "block_ipv6", pf->lockdown.block_ipv6);
+    cJSON_AddNumberToObject(ld, "health_interval_ms",
+                            pf->lockdown.health_interval_ms);
+    cJSON_AddNumberToObject(ld, "failures_before_trip",
+                            pf->lockdown.failures_before_trip);
+    cJSON_AddNumberToObject(ld, "successes_before_restore",
+                            pf->lockdown.successes_before_restore);
+
+    /* proxies */
+    cJSON *parr = cJSON_AddArrayToObject(root, "proxies");
+    for (size_t i = 0; i < pf->proxy_count; i++) {
+        const pmx_proxy *p = &pf->proxies[i];
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddNumberToObject(o, "id", (double)p->id);
+        cJSON_AddStringToObject(o, "label", p->label);
+        cJSON_AddStringToObject(o, "type", pmx_proxy_type_short(p->type));
+        cJSON_AddStringToObject(o, "host", p->host);
+        cJSON_AddNumberToObject(o, "port", p->port);
+        cJSON_AddBoolToObject(o, "use_auth", p->use_auth);
+        pmx_json_add_str_if(o, "username", p->username);
+        /* NOTE: password is stored in plaintext in this scaffold. See
+         * docs/PRIVACY-SECURITY.md — encrypting the profile at rest is a
+         * roadmap item before any real use. */
+        pmx_json_add_str_if(o, "password", p->password);
+        cJSON_AddBoolToObject(o, "enabled", p->enabled);
+        cJSON_AddItemToArray(parr, o);
+    }
+
+    /* chains */
+    cJSON *carr = cJSON_AddArrayToObject(root, "chains");
+    for (size_t i = 0; i < pf->chain_count; i++) {
+        const pmx_chain *c = &pf->chains[i];
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddNumberToObject(o, "id", (double)c->id);
+        cJSON_AddStringToObject(o, "label", c->label);
+        cJSON_AddNumberToObject(o, "mode", (double)c->mode);
+        cJSON_AddBoolToObject(o, "enabled", c->enabled);
+        cJSON *hops = cJSON_AddArrayToObject(o, "hops");
+        for (size_t h = 0; h < c->hop_count; h++) {
+            cJSON_AddItemToArray(hops, cJSON_CreateNumber((double)c->hops[h]));
+        }
+        cJSON_AddItemToArray(carr, o);
+    }
+
+    /* rules + default rule */
+    cJSON *rarr = cJSON_AddArrayToObject(root, "rules");
+    for (size_t i = 0; i < pf->rule_count; i++) {
+        cJSON *o = cJSON_CreateObject();
+        rule_to_json(o, &pf->rules[i]);
+        cJSON_AddItemToArray(rarr, o);
+    }
+    cJSON *dr = cJSON_AddObjectToObject(root, "default_rule");
+    rule_to_json(dr, &pf->default_rule);
+
+    char *text = cJSON_Print(root);
+    cJSON_Delete(root);
+    if (text == NULL) {
+        return PMX_ERR_NO_MEMORY;
+    }
+    *out = text;
+    return PMX_OK;
+}
+
+pmx_status pmx_profile_from_json(pmx_profile *pf, const char *json) {
+    if (pf == NULL || json == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    cJSON *root = cJSON_Parse(json);
+    if (root == NULL) {
+        return PMX_ERR_PARSE;
+    }
+    const char *fmt = pmx_json_str(root, "format", "");
+    if (strcmp(fmt, PMX_PROFILE_FORMAT) != 0) {
+        cJSON_Delete(root);
+        return PMX_ERR_PARSE;
+    }
+
+    pmx_profile_init(pf);
+    pmx_json_str_into(root, "label", pf->label, sizeof(pf->label), "Profile");
+    pf->next_id = (pmx_id)pmx_json_int(root, "next_id", 1);
+
+    const cJSON *st = cJSON_GetObjectItemCaseSensitive(root, "settings");
+    if (st != NULL) {
+        pf->settings.dns_through_proxy = pmx_json_bool(st, "dns_through_proxy", true);
+        pf->settings.demo_traffic = pmx_json_bool(st, "demo_traffic", true);
+        pf->settings.demo_interval_ms = pmx_json_int(st, "demo_interval_ms", 1500);
+        const cJSON *ck = cJSON_GetObjectItemCaseSensitive(st, "check");
+        if (ck != NULL) {
+            pmx_json_str_into(ck, "probe_host", pf->settings.check.probe_host,
+                              sizeof(pf->settings.check.probe_host), "example.com");
+            pf->settings.check.probe_port =
+                (pmx_port)pmx_json_int(ck, "probe_port", 443);
+            pf->settings.check.timeout_ms = pmx_json_int(ck, "timeout_ms", 5000);
+            pf->settings.check.measure_egress_ip =
+                pmx_json_bool(ck, "measure_egress_ip", false);
+            pmx_json_str_into(ck, "egress_service",
+                              pf->settings.check.egress_service,
+                              sizeof(pf->settings.check.egress_service), "");
+            pmx_json_str_into(ck, "egress_path", pf->settings.check.egress_path,
+                              sizeof(pf->settings.check.egress_path), "/");
+        }
+    }
+
+    const cJSON *ld = cJSON_GetObjectItemCaseSensitive(root, "lockdown");
+    if (ld != NULL) {
+        pf->lockdown.mode =
+            (pmx_lockdown_mode)pmx_json_int(ld, "mode", PMX_LOCKDOWN_FAIL_CLOSED);
+        pf->lockdown.block_until_verified =
+            pmx_json_bool(ld, "block_until_verified", true);
+        pf->lockdown.block_dns_leak = pmx_json_bool(ld, "block_dns_leak", true);
+        pf->lockdown.block_ipv6 = pmx_json_bool(ld, "block_ipv6", true);
+        pf->lockdown.health_interval_ms =
+            pmx_json_int(ld, "health_interval_ms", 4000);
+        pf->lockdown.failures_before_trip =
+            pmx_json_int(ld, "failures_before_trip", 2);
+        pf->lockdown.successes_before_restore =
+            pmx_json_int(ld, "successes_before_restore", 2);
+    }
+
+    const cJSON *parr = cJSON_GetObjectItemCaseSensitive(root, "proxies");
+    if (cJSON_IsArray(parr)) {
+        const cJSON *o = NULL;
+        cJSON_ArrayForEach(o, parr) {
+            pmx_proxy *p = append_proxy(pf);
+            if (p == NULL) {
+                break;
+            }
+            pmx_proxy_init(p);
+            p->id = (pmx_id)pmx_json_int(o, "id", 0);
+            pmx_json_str_into(o, "label", p->label, sizeof(p->label), "Proxy");
+            pmx_proxy_type type = PMX_PROXY_SOCKS5;
+            pmx_proxy_type_from_str(pmx_json_str(o, "type", "socks5"), &type);
+            p->type = type;
+            pmx_json_str_into(o, "host", p->host, sizeof(p->host), "");
+            p->port = (pmx_port)pmx_json_int(o, "port", 1080);
+            p->use_auth = pmx_json_bool(o, "use_auth", false);
+            pmx_json_str_into(o, "username", p->username, sizeof(p->username), "");
+            pmx_json_str_into(o, "password", p->password, sizeof(p->password), "");
+            p->enabled = pmx_json_bool(o, "enabled", true);
+        }
+    }
+
+    const cJSON *carr = cJSON_GetObjectItemCaseSensitive(root, "chains");
+    if (cJSON_IsArray(carr)) {
+        const cJSON *o = NULL;
+        cJSON_ArrayForEach(o, carr) {
+            pmx_chain *c = append_chain(pf);
+            if (c == NULL) {
+                break;
+            }
+            pmx_chain_init(c);
+            c->id = (pmx_id)pmx_json_int(o, "id", 0);
+            pmx_json_str_into(o, "label", c->label, sizeof(c->label), "Chain");
+            c->mode = (pmx_chain_mode)pmx_json_int(o, "mode", PMX_CHAIN_SEQUENTIAL);
+            c->enabled = pmx_json_bool(o, "enabled", true);
+            const cJSON *hops = cJSON_GetObjectItemCaseSensitive(o, "hops");
+            if (cJSON_IsArray(hops)) {
+                const cJSON *hv = NULL;
+                cJSON_ArrayForEach(hv, hops) {
+                    if (cJSON_IsNumber(hv) && c->hop_count < PMX_MAX_CHAIN_HOPS) {
+                        c->hops[c->hop_count++] = (pmx_id)hv->valuedouble;
+                    }
+                }
+            }
+        }
+    }
+
+    const cJSON *rarr = cJSON_GetObjectItemCaseSensitive(root, "rules");
+    if (cJSON_IsArray(rarr)) {
+        const cJSON *o = NULL;
+        cJSON_ArrayForEach(o, rarr) {
+            pmx_rule *r = append_rule(pf);
+            if (r == NULL) {
+                break;
+            }
+            rule_from_json(o, r);
+        }
+    }
+
+    const cJSON *dr = cJSON_GetObjectItemCaseSensitive(root, "default_rule");
+    if (dr != NULL) {
+        rule_from_json(dr, &pf->default_rule);
+    }
+
+    /* Make sure next_id can never collide with a stored id. */
+    for (size_t i = 0; i < pf->proxy_count; i++) {
+        if (pf->proxies[i].id >= pf->next_id) pf->next_id = pf->proxies[i].id + 1;
+    }
+    for (size_t i = 0; i < pf->rule_count; i++) {
+        if (pf->rules[i].id >= pf->next_id) pf->next_id = pf->rules[i].id + 1;
+    }
+    for (size_t i = 0; i < pf->chain_count; i++) {
+        if (pf->chains[i].id >= pf->next_id) pf->next_id = pf->chains[i].id + 1;
+    }
+
+    cJSON_Delete(root);
+    return PMX_OK;
+}
+
+void pmx_profile_string_free(char *s) { free(s); }
+
+/* ------------------------------------------------------------ file I/O */
+
+static pmx_status read_whole_file(const char *path, char **out, size_t *out_len) {
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) {
+        return PMX_ERR_IO;
+    }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    if (sz < 0) {
+        fclose(f);
+        return PMX_ERR_IO;
+    }
+    fseek(f, 0, SEEK_SET);
+    char *buf = (char *)malloc((size_t)sz + 1);
+    if (buf == NULL) {
+        fclose(f);
+        return PMX_ERR_NO_MEMORY;
+    }
+    size_t rd = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[rd] = '\0';
+    *out = buf;
+    if (out_len != NULL) {
+        *out_len = rd;
+    }
+    return PMX_OK;
+}
+
+pmx_status pmx_profile_save(const pmx_profile *pf, const char *path) {
+    if (pf == NULL || path == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    char *json = NULL;
+    pmx_status st = pmx_profile_to_json(pf, &json);
+    if (st != PMX_OK) {
+        return st;
+    }
+
+    char tmp[PMX_MAX_PATH + 8];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (f == NULL) {
+        pmx_profile_string_free(json);
+        return PMX_ERR_IO;
+    }
+    size_t len = strlen(json);
+    size_t wr = fwrite(json, 1, len, f);
+    fflush(f);
+    fclose(f);
+    pmx_profile_string_free(json);
+    if (wr != len) {
+        remove(tmp);
+        return PMX_ERR_IO;
+    }
+    remove(path); /* Windows rename() fails if target exists */
+    if (rename(tmp, path) != 0) {
+        remove(tmp);
+        return PMX_ERR_IO;
+    }
+    PMX_LOGI("Saved profile '%s' to %s", pf->label, path);
+    return PMX_OK;
+}
+
+pmx_status pmx_profile_load(pmx_profile *pf, const char *path) {
+    if (pf == NULL || path == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    char *buf = NULL;
+    pmx_status st = read_whole_file(path, &buf, NULL);
+    if (st != PMX_OK) {
+        return st;
+    }
+    st = pmx_profile_from_json(pf, buf);
+    free(buf);
+    if (st == PMX_OK) {
+        pmx_strlcpy(pf->path, path, sizeof(pf->path));
+        PMX_LOGI("Loaded profile '%s' from %s", pf->label, path);
+    }
+    return st;
+}

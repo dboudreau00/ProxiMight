@@ -1,0 +1,438 @@
+#include "proximight/pmx_engine.h"
+#include "proximight/pmx_net.h"
+#include "proximight/pmx_thread.h"
+#include "proximight/pmx_log.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define PMX_EVENT_RING 512
+
+typedef struct flow_node {
+    pmx_flow flow;
+    struct flow_node *next;
+} flow_node;
+
+struct pmx_engine {
+    pmx_profile profile;
+
+    pmx_backend *backend;      /* owned */
+    pmx_checker *checker;      /* owned; exposed to the GUI for manual checks */
+    pmx_checker *health_check; /* owned; internal lockdown health probes       */
+    pmx_lockdown *lockdown;    /* owned */
+    pmx_firewall *firewall;    /* owned; lent to lockdown                       */
+
+    bool running;
+
+    pmx_mutex *inbox_mutex;
+    flow_node *flow_head, *flow_tail;
+
+    pmx_conn_event events[PMX_EVENT_RING];
+    size_t event_head;
+    size_t event_len;
+
+    pmx_engine_status status;
+
+    uint64_t last_health_submit_ms;
+    pmx_id health_proxy_id;
+};
+
+/* ---- flow inbox (called from the backend thread) ----------------------- */
+
+static void engine_on_flow(void *user, const pmx_flow *flow) {
+    pmx_engine *e = (pmx_engine *)user;
+    flow_node *n = (flow_node *)calloc(1, sizeof(*n));
+    if (n == NULL) {
+        return;
+    }
+    n->flow = *flow;
+    pmx_mutex_lock(e->inbox_mutex);
+    if (e->flow_tail != NULL) {
+        e->flow_tail->next = n;
+    } else {
+        e->flow_head = n;
+    }
+    e->flow_tail = n;
+    pmx_mutex_unlock(e->inbox_mutex);
+}
+
+static flow_node *inbox_pop(pmx_engine *e) {
+    pmx_mutex_lock(e->inbox_mutex);
+    flow_node *n = e->flow_head;
+    if (n != NULL) {
+        e->flow_head = n->next;
+        if (e->flow_head == NULL) {
+            e->flow_tail = NULL;
+        }
+    }
+    pmx_mutex_unlock(e->inbox_mutex);
+    return n;
+}
+
+/* ---- lifecycle --------------------------------------------------------- */
+
+pmx_engine *pmx_engine_create(void) {
+    pmx_engine *e = (pmx_engine *)calloc(1, sizeof(*e));
+    if (e == NULL) {
+        return NULL;
+    }
+    pmx_net_init();
+    pmx_profile_seed_defaults(&e->profile);
+
+    e->inbox_mutex = pmx_mutex_create();
+    e->firewall = pmx_firewall_platform_create();
+    e->lockdown = pmx_lockdown_create(&e->profile.lockdown, e->firewall);
+    e->checker = pmx_checker_create(&e->profile.settings.check);
+    e->health_check = pmx_checker_create(&e->profile.settings.check);
+    e->backend = pmx_backend_stub_create();
+
+    if (e->inbox_mutex == NULL || e->lockdown == NULL || e->checker == NULL ||
+        e->health_check == NULL || e->backend == NULL) {
+        pmx_engine_destroy(e);
+        return NULL;
+    }
+    e->backend->set_flow_cb(e->backend, engine_on_flow, e);
+
+    e->status.backend_active = false;
+    pmx_strlcpy(e->status.backend_name, e->backend->name,
+                sizeof(e->status.backend_name));
+    e->status.backend_real = e->backend->caps.real;
+    e->status.lockdown_state = PMX_LD_INACTIVE;
+    PMX_LOGI("Engine created (backend '%s', firewall '%s')", e->backend->name,
+             e->firewall ? e->firewall->name : "none");
+    return e;
+}
+
+void pmx_engine_destroy(pmx_engine *e) {
+    if (e == NULL) {
+        return;
+    }
+    if (e->running) {
+        pmx_engine_stop(e);
+    }
+    if (e->backend != NULL) {
+        e->backend->destroy(e->backend);
+    }
+    pmx_checker_destroy(e->checker);
+    pmx_checker_destroy(e->health_check);
+    pmx_lockdown_destroy(e->lockdown);
+    if (e->firewall != NULL) {
+        e->firewall->destroy(e->firewall);
+    }
+    flow_node *n = e->flow_head;
+    while (n != NULL) {
+        flow_node *nx = n->next;
+        free(n);
+        n = nx;
+    }
+    pmx_mutex_destroy(e->inbox_mutex);
+    pmx_profile_free(&e->profile);
+    pmx_net_shutdown();
+    free(e);
+}
+
+pmx_profile *pmx_engine_profile(pmx_engine *e) { return e ? &e->profile : NULL; }
+
+pmx_status pmx_engine_load_profile(pmx_engine *e, const char *path) {
+    if (e == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    if (e->running) {
+        return PMX_ERR_STATE;
+    }
+    pmx_profile tmp;
+    pmx_profile_init(&tmp);
+    pmx_status st = pmx_profile_load(&tmp, path);
+    if (st != PMX_OK) {
+        pmx_profile_free(&tmp);
+        return st;
+    }
+    pmx_profile_free(&e->profile);
+    e->profile = tmp; /* move ownership of the arrays */
+    pmx_lockdown_set_policy(e->lockdown, &e->profile.lockdown);
+    pmx_checker_set_opts(e->checker, &e->profile.settings.check);
+    pmx_checker_set_opts(e->health_check, &e->profile.settings.check);
+    return PMX_OK;
+}
+
+pmx_status pmx_engine_save_profile(pmx_engine *e, const char *path) {
+    if (e == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    pmx_status st = pmx_profile_save(&e->profile, path);
+    if (st == PMX_OK) {
+        pmx_strlcpy(e->profile.path, path, sizeof(e->profile.path));
+    }
+    return st;
+}
+
+/* ---- resolution -------------------------------------------------------- */
+
+pmx_decision pmx_resolve_with_profile(const pmx_profile *pf,
+                                      const pmx_conn_query *q) {
+    pmx_decision d;
+    memset(&d, 0, sizeof(d));
+    d.verdict = PMX_VERDICT_DIRECT;
+    d.target_kind = PMX_TARGET_NONE;
+    pmx_strlcpy(d.via_label, "\xE2\x80\x94", sizeof(d.via_label));
+    pmx_strlcpy(d.rule_name, "Default", sizeof(d.rule_name));
+
+    if (pf == NULL || q == NULL) {
+        return d;
+    }
+
+    const pmx_rule *chosen = NULL;
+    for (size_t i = 0; i < pf->rule_count; i++) {
+        if (pf->rules[i].enabled && pmx_rule_matches(&pf->rules[i], q)) {
+            chosen = &pf->rules[i];
+            break;
+        }
+    }
+    if (chosen == NULL) {
+        chosen = &pf->default_rule;
+    }
+    pmx_strlcpy(d.rule_name, chosen->name, sizeof(d.rule_name));
+
+    switch (chosen->action) {
+    case PMX_ACTION_DIRECT:
+        d.verdict = PMX_VERDICT_DIRECT;
+        break;
+    case PMX_ACTION_BLOCK:
+        d.verdict = PMX_VERDICT_BLOCK;
+        break;
+    case PMX_ACTION_PROXY:
+        d.verdict = PMX_VERDICT_PROXY;
+        d.target_kind = chosen->target_kind;
+        d.target_id = chosen->target_id;
+        pmx_profile_target_label(pf, chosen->target_kind, chosen->target_id,
+                                 d.via_label, sizeof(d.via_label));
+        break;
+    default:
+        break;
+    }
+    return d;
+}
+
+pmx_decision pmx_engine_resolve(pmx_engine *e, const pmx_conn_query *q) {
+    return pmx_resolve_with_profile(e ? &e->profile : NULL, q);
+}
+
+/* ---- event ring -------------------------------------------------------- */
+
+static void record_event(pmx_engine *e, const pmx_flow *f, const pmx_decision *d) {
+    size_t idx;
+    if (e->event_len < PMX_EVENT_RING) {
+        idx = (e->event_head + e->event_len) % PMX_EVENT_RING;
+        e->event_len++;
+    } else {
+        idx = e->event_head;
+        e->event_head = (e->event_head + 1) % PMX_EVENT_RING;
+    }
+    pmx_conn_event *ev = &e->events[idx];
+    memset(ev, 0, sizeof(*ev));
+    ev->flow_id = f->flow_id;
+    ev->ts_ms = f->created_ms;
+    pmx_strlcpy(ev->app_name, f->app_name, sizeof(ev->app_name));
+    pmx_strlcpy(ev->host, f->dst_host, sizeof(ev->host));
+    ev->port = f->dst_port;
+    ev->verdict = d->verdict;
+    pmx_strlcpy(ev->via_label, d->via_label, sizeof(ev->via_label));
+    pmx_strlcpy(ev->rule_name, d->rule_name, sizeof(ev->rule_name));
+}
+
+size_t pmx_engine_recent_events(pmx_engine *e, pmx_conn_event *out, size_t max) {
+    if (e == NULL || out == NULL || max == 0) {
+        return 0;
+    }
+    size_t n = e->event_len < max ? e->event_len : max;
+    size_t start = e->event_len - n;
+    for (size_t i = 0; i < n; i++) {
+        size_t idx = (e->event_head + start + i) % PMX_EVENT_RING;
+        out[i] = e->events[idx];
+    }
+    return n;
+}
+
+void pmx_engine_clear_events(pmx_engine *e) {
+    if (e != NULL) {
+        e->event_head = 0;
+        e->event_len = 0;
+    }
+}
+
+/* ---- lifecycle: start/stop/pump --------------------------------------- */
+
+static void rebuild_allowlist(pmx_engine *e) {
+    pmx_fw_endpoint eps[PMX_MAX_CHAIN_HOPS + 4];
+    size_t n = 0;
+    for (size_t i = 0; i < e->profile.proxy_count &&
+                       n < PMX_ARRAY_LEN(eps);
+         i++) {
+        if (e->profile.proxies[i].enabled) {
+            pmx_strlcpy(eps[n].host, e->profile.proxies[i].host,
+                        sizeof(eps[n].host));
+            eps[n].port = e->profile.proxies[i].port;
+            n++;
+        }
+    }
+    pmx_lockdown_set_allowlist(e->lockdown, eps, n);
+
+    /* Track which proxy the health watcher will probe (first enabled one). */
+    e->health_proxy_id = PMX_ID_NONE;
+    for (size_t i = 0; i < e->profile.proxy_count; i++) {
+        if (e->profile.proxies[i].enabled) {
+            e->health_proxy_id = e->profile.proxies[i].id;
+            break;
+        }
+    }
+}
+
+bool pmx_engine_is_running(pmx_engine *e) { return e && e->running; }
+
+pmx_status pmx_engine_start(pmx_engine *e) {
+    if (e == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    if (e->running) {
+        return PMX_OK;
+    }
+    pmx_checker_set_opts(e->checker, &e->profile.settings.check);
+    pmx_checker_set_opts(e->health_check, &e->profile.settings.check);
+
+    pmx_backend_config cfg;
+    pmx_backend_config_defaults(&cfg);
+    cfg.demo_traffic = e->profile.settings.demo_traffic;
+    cfg.demo_interval_ms = e->profile.settings.demo_interval_ms > 0
+                               ? e->profile.settings.demo_interval_ms
+                               : 1500;
+
+    pmx_status st = e->backend->start(e->backend, &cfg);
+    if (st != PMX_OK) {
+        PMX_LOGE("Backend '%s' failed to start: %s", e->backend->name,
+                 pmx_status_str(st));
+        return st;
+    }
+
+    rebuild_allowlist(e);
+    pmx_lockdown_set_policy(e->lockdown, &e->profile.lockdown);
+    pmx_lockdown_arm(e->lockdown);
+
+    e->running = true;
+    e->status.running = true;
+    e->status.backend_active = true;
+    e->status.backend_real = e->backend->caps.real;
+    pmx_strlcpy(e->status.backend_name, e->backend->name,
+                sizeof(e->status.backend_name));
+    e->last_health_submit_ms = 0;
+    PMX_LOGI("Engine started");
+    return PMX_OK;
+}
+
+pmx_status pmx_engine_stop(pmx_engine *e) {
+    if (e == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    if (!e->running) {
+        return PMX_OK;
+    }
+    e->backend->stop(e->backend);
+    pmx_lockdown_disarm(e->lockdown);
+    e->running = false;
+    e->status.running = false;
+    e->status.backend_active = false;
+    e->status.lockdown_state = PMX_LD_INACTIVE;
+    PMX_LOGI("Engine stopped");
+    return PMX_OK;
+}
+
+void pmx_engine_pump(pmx_engine *e) {
+    if (e == NULL) {
+        return;
+    }
+
+    /* 1) Resolve + record + enforce every queued flow. */
+    flow_node *n;
+    while ((n = inbox_pop(e)) != NULL) {
+        pmx_conn_query q;
+        q.app_name = n->flow.app_name;
+        q.app_path = n->flow.app_path;
+        q.host = n->flow.dst_host;
+        q.port = n->flow.dst_port;
+        pmx_decision d = pmx_engine_resolve(e, &q);
+
+        record_event(e, &n->flow, &d);
+        e->status.flows_total++;
+        switch (d.verdict) {
+        case PMX_VERDICT_PROXY:  e->status.flows_proxied++; break;
+        case PMX_VERDICT_DIRECT: e->status.flows_direct++;  break;
+        case PMX_VERDICT_BLOCK:  e->status.flows_blocked++; break;
+        default: break;
+        }
+        if (e->backend->apply_decision != NULL) {
+            e->backend->apply_decision(e->backend, &n->flow, &d);
+        }
+        free(n);
+    }
+
+    if (!e->running) {
+        return;
+    }
+
+    /* 2) Lockdown health watcher: periodically probe the active proxy. */
+    if (e->profile.lockdown.mode != PMX_LOCKDOWN_OFF &&
+        e->health_proxy_id != PMX_ID_NONE) {
+        uint64_t now = pmx_now_ms();
+        int interval = e->profile.lockdown.health_interval_ms > 0
+                           ? e->profile.lockdown.health_interval_ms
+                           : 4000;
+        if (now - e->last_health_submit_ms >= (uint64_t)interval &&
+            pmx_checker_pending(e->health_check) == 0) {
+            const pmx_proxy *hp =
+                pmx_profile_find_proxy(&e->profile, e->health_proxy_id);
+            if (hp != NULL) {
+                pmx_checker_submit(e->health_check, hp);
+                e->last_health_submit_ms = now;
+            }
+        }
+        pmx_check_result r;
+        while (pmx_checker_poll(e->health_check, &r)) {
+            bool healthy = (r.status == PMX_OK);
+            bool changed = false;
+            pmx_lockdown_on_health(e->lockdown, healthy, &changed);
+        }
+    }
+
+    e->status.lockdown_state = pmx_lockdown_get_state(e->lockdown);
+}
+
+/* ---- introspection ----------------------------------------------------- */
+
+void pmx_engine_get_status(pmx_engine *e, pmx_engine_status *out) {
+    if (e == NULL || out == NULL) {
+        return;
+    }
+    e->status.lockdown_state = pmx_lockdown_get_state(e->lockdown);
+    *out = e->status;
+}
+
+pmx_checker *pmx_engine_checker(pmx_engine *e) { return e ? e->checker : NULL; }
+pmx_lockdown *pmx_engine_lockdown(pmx_engine *e) { return e ? e->lockdown : NULL; }
+pmx_backend *pmx_engine_backend(pmx_engine *e) { return e ? e->backend : NULL; }
+
+pmx_status pmx_engine_set_backend(pmx_engine *e, pmx_backend *backend) {
+    if (e == NULL || backend == NULL) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    if (e->running) {
+        return PMX_ERR_STATE;
+    }
+    if (e->backend != NULL) {
+        e->backend->destroy(e->backend);
+    }
+    e->backend = backend;
+    e->backend->set_flow_cb(e->backend, engine_on_flow, e);
+    pmx_strlcpy(e->status.backend_name, backend->name,
+                sizeof(e->status.backend_name));
+    e->status.backend_real = backend->caps.real;
+    return PMX_OK;
+}

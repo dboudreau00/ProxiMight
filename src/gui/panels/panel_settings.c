@@ -1,0 +1,153 @@
+#include "gui_app.h"
+#include "gui_widgets.h"
+#include "gui_backend.h"
+#include "gui_icons.h"
+#include "gui_imgui.h"
+
+#include <stdio.h>
+#include <string.h>
+
+void panel_settings(gui_app *app) {
+    const gui_theme *t = &app->theme;
+    const float s = guix_dpi_scale();
+    pmx_profile *pf = pmx_engine_profile(app->engine);
+    pmx_engine_status es;
+    pmx_engine_get_status(app->engine, &es);
+
+    /* Profile. */
+    if (gui_card_begin("##setprofile", 0)) {
+        gui_section_header(GUI_ICON_LIST, "Profile", NULL);
+        gui_vspace(6 * s);
+        gui_field_label("Working profile file");
+        igPushStyleColor_Vec4(ImGuiCol_Text,
+                              v4(t->text_dim[0], t->text_dim[1], t->text_dim[2], 1));
+        igTextWrapped("%s", app->profile_path);
+        igPopStyleColor(1);
+        gui_vspace(6 * s);
+        gui_field_label("Profile label");
+        gui_input_text("##proflabel", "Profile name", pf->label, sizeof(pf->label),
+                       false);
+        gui_vspace(8 * s);
+        if (gui_primary_button("Save now", GUI_ICON_CHECK)) {
+            gui_app_save(app);
+        }
+        igSameLine(0, 8 * s);
+        if (gui_secondary_button("Reload from disk", GUI_ICON_REFRESH)) {
+            if (pmx_engine_load_profile(app->engine, app->profile_path) == PMX_OK) {
+                gui_app_status(app, "Profile reloaded.");
+            } else {
+                gui_app_status(app, "Reload failed (no saved profile?).");
+            }
+        }
+        gui_card_end();
+    }
+    gui_vspace(12 * s);
+
+    /* General. */
+    if (gui_card_begin("##setgeneral", 0)) {
+        gui_section_header(GUI_ICON_GEAR, "General", NULL);
+        gui_vspace(6 * s);
+        igTextUnformatted("Generate demo traffic (stub backend)", NULL);
+        igSameLine(0, 10 * s);
+        gui_toggle("##demotraffic", &pf->settings.demo_traffic);
+        gui_vspace(4 * s);
+        gui_field_label("Demo traffic interval (ms)");
+        gui_input_int("##demoint", &pf->settings.demo_interval_ms, 200, 10000);
+        gui_vspace(8 * s);
+        igTextUnformatted("Resolve DNS through the proxy", NULL);
+        igSameLine(0, 10 * s);
+        gui_toggle("##dnsthrough", &pf->settings.dns_through_proxy);
+        if (es.running) {
+            gui_vspace(6 * s);
+            igTextDisabled("Demo-traffic changes apply the next time you Start.");
+        }
+        gui_card_end();
+    }
+    gui_vspace(12 * s);
+
+    /* Checker defaults. */
+    if (gui_card_begin("##setcheck", 0)) {
+        gui_section_header(GUI_ICON_REFRESH, "Proxy checker defaults", NULL);
+        gui_vspace(6 * s);
+        bool changed = false;
+        if (igBeginTable("##ckt", 2, 0, v2(0, 0), 0)) {
+            igTableNextRow(0, 0);
+            igTableSetColumnIndex(0);
+            gui_field_label("Probe host");
+            if (gui_input_text("##ckhost", "example.com",
+                               pf->settings.check.probe_host,
+                               sizeof(pf->settings.check.probe_host), false))
+                changed = true;
+            igTableSetColumnIndex(1);
+            gui_field_label("Probe port");
+            int pp = (int)pf->settings.check.probe_port;
+            if (gui_input_int("##ckport", &pp, 1, 65535)) {
+                pf->settings.check.probe_port = (pmx_port)pp;
+                changed = true;
+            }
+            igEndTable();
+        }
+        gui_vspace(4 * s);
+        gui_field_label("Timeout (ms)");
+        if (gui_input_int("##cktmo", &pf->settings.check.timeout_ms, 500, 30000))
+            changed = true;
+        gui_vspace(4 * s);
+        gui_field_label("Egress IP-echo service (used only when egress check is on)");
+        if (gui_input_text("##ckegs", "api.ipify.org",
+                           pf->settings.check.egress_service,
+                           sizeof(pf->settings.check.egress_service), false))
+            changed = true;
+        if (changed) {
+            pmx_checker_set_opts(pmx_engine_checker(app->engine),
+                                 &pf->settings.check);
+        }
+        gui_card_end();
+    }
+    gui_vspace(12 * s);
+
+    /* Appearance. */
+    if (gui_card_begin("##setappearance", 0)) {
+        gui_section_header(GUI_ICON_GLOBE, "Appearance", NULL);
+        gui_vspace(6 * s);
+        igTextUnformatted("Dark mode", NULL);
+        igSameLine(0, 10 * s);
+        if (gui_toggle("##darkmode", &app->dark)) {
+            if (app->dark) {
+                gui_theme_dark(&app->theme);
+            } else {
+                gui_theme_light(&app->theme);
+            }
+            gui_app_apply_theme(app);
+        }
+        gui_card_end();
+    }
+    gui_vspace(12 * s);
+
+    /* Backend + about. */
+    if (gui_card_begin("##setabout", 0)) {
+        gui_section_header(GUI_ICON_CHAIN, "About ProxiMight", NULL);
+        gui_vspace(6 * s);
+        char ver[96];
+        snprintf(ver, sizeof(ver), "Version %s  •  backend: %s (%s)",
+                 PMX_VERSION_STRING, es.backend_name,
+                 es.backend_real ? "real redirection" : "simulated");
+        igPushStyleColor_Vec4(ImGuiCol_Text,
+                              v4(t->text_dim[0], t->text_dim[1], t->text_dim[2], 1));
+        igTextWrapped("%s", ver);
+        igPopStyleColor(1);
+        gui_vspace(8 * s);
+        gui_note(GUI_ICON_SHIELD,
+                 "Unaudited pre-alpha. A proxy is not a VPN and adds no "
+                 "encryption; your privacy is only as good as the proxies you "
+                 "configure. Don't rely on this to protect anything that matters "
+                 "yet.",
+                 t->warn);
+        gui_vspace(8 * s);
+        igTextUnformatted("Developer", NULL);
+        igSameLine(0, 10 * s);
+        gui_toggle("##imguidemo", &app->show_demo);
+        igSameLine(0, 8 * s);
+        igTextDisabled("show Dear ImGui demo window");
+        gui_card_end();
+    }
+}

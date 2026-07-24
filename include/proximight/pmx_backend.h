@@ -1,0 +1,92 @@
+/*
+ * pmx_backend.h — the pluggable traffic-redirection backend contract.
+ *
+ * A backend observes new outbound connections ("flows"), reports each to the
+ * engine (which resolves a decision from the active profile's rules), and then
+ * enforces that decision (direct / via proxy / block).
+ *
+ * Backends:
+ *   - stub      : always available; optionally fabricates demo traffic so the
+ *                 whole pipeline (rules -> decision -> connection log) is live
+ *                 without touching the OS network stack. caps.real == false.
+ *   - windows   : WinDivert/Wintun user-space redirection (scaffolded).
+ *   - macos     : pf + utun (scaffolded).
+ */
+#ifndef PROXIMIGHT_PMX_BACKEND_H
+#define PROXIMIGHT_PMX_BACKEND_H
+
+#include "proximight/pmx_rule.h" /* pmx_target_kind */
+
+PMX_BEGIN_DECLS
+
+/* An intercepted (or simulated) outbound connection. */
+typedef struct pmx_flow {
+    uint64_t flow_id;
+    char app_name[PMX_MAX_NAME]; /* "chrome.exe"        */
+    char app_path[PMX_MAX_PATH]; /* full image path     */
+    uint32_t pid;
+    char dst_host[PMX_MAX_HOST];
+    pmx_port dst_port;
+    bool udp;
+    uint64_t created_ms;
+} pmx_flow;
+
+typedef enum pmx_verdict {
+    PMX_VERDICT_DIRECT = 0,
+    PMX_VERDICT_PROXY,
+    PMX_VERDICT_BLOCK,
+    PMX_VERDICT__COUNT
+} pmx_verdict;
+
+const char *pmx_verdict_str(pmx_verdict v);
+
+/* The resolved outcome for a flow. */
+typedef struct pmx_decision {
+    pmx_verdict verdict;
+    pmx_target_kind target_kind;
+    pmx_id target_id;               /* proxy/chain id when verdict==PROXY */
+    char via_label[PMX_MAX_LABEL];  /* proxy/chain label, for display     */
+    char rule_name[PMX_MAX_NAME];   /* the rule that decided (or "Default")*/
+} pmx_decision;
+
+typedef struct pmx_backend_caps {
+    bool per_app;    /* can attribute a connection to a process   */
+    bool can_block;  /* can enforce BLOCK                         */
+    bool killswitch; /* cooperates with a firewall for lockdown   */
+    bool real;       /* true redirection vs a simulation          */
+} pmx_backend_caps;
+
+typedef struct pmx_backend_config {
+    bool demo_traffic;    /* stub only: generate synthetic flows      */
+    int demo_interval_ms; /* spacing between synthetic flows          */
+} pmx_backend_config;
+
+void pmx_backend_config_defaults(pmx_backend_config *cfg);
+
+/* Called by a backend for every new flow it sees. */
+typedef void (*pmx_flow_cb)(void *user, const pmx_flow *flow);
+
+typedef struct pmx_backend pmx_backend;
+struct pmx_backend {
+    const char *name;
+    void *impl;
+    pmx_backend_caps caps;
+
+    pmx_status (*start)(pmx_backend *self, const pmx_backend_config *cfg);
+    pmx_status (*stop)(pmx_backend *self);
+    bool (*is_active)(pmx_backend *self);
+
+    void (*set_flow_cb)(pmx_backend *self, pmx_flow_cb cb, void *user);
+    pmx_status (*apply_decision)(pmx_backend *self, const pmx_flow *flow,
+                                 const pmx_decision *decision);
+
+    void (*destroy)(pmx_backend *self);
+};
+
+/* Factories. */
+pmx_backend *pmx_backend_stub_create(void);
+pmx_backend *pmx_backend_platform_create(void); /* best real backend, else stub */
+
+PMX_END_DECLS
+
+#endif /* PROXIMIGHT_PMX_BACKEND_H */

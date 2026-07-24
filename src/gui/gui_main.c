@@ -1,0 +1,112 @@
+/*
+ * gui_main.c — process entry point.
+ *
+ * Wires up logging, the engine, and the GLFW/imgui window, then runs the frame
+ * loop: pump the engine, build the UI, render.
+ */
+#include "proximight/pmx.h"
+#include "gui_app.h"
+#include "gui_backend.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(_WIN32)
+#include <windows.h>
+static void make_dir(const char *path) { CreateDirectoryA(path, NULL); }
+#else
+#include <sys/stat.h>
+#include <sys/types.h>
+static void make_dir(const char *path) { mkdir(path, 0700); }
+#endif
+
+/* Build "<config-base>/ProxiMight" (+ "/logs"), creating the dirs. Returns the
+ * app dir in `out`. */
+static void ensure_app_dir(char *out, size_t n) {
+#if defined(_WIN32)
+    const char *base = getenv("APPDATA");
+    const char *sub = "\\ProxiMight";
+    const char *logs = "\\ProxiMight\\logs";
+#else
+    const char *base = getenv("HOME");
+    const char *sub = "/.config/proximight";
+    const char *logs = "/.config/proximight/logs";
+#endif
+    if (base == NULL) {
+        pmx_strlcpy(out, ".", n);
+        return;
+    }
+    char appdir[PMX_MAX_PATH];
+    char logdir[PMX_MAX_PATH];
+    snprintf(appdir, sizeof(appdir), "%s%s", base, sub);
+    snprintf(logdir, sizeof(logdir), "%s%s", base, logs);
+    make_dir(appdir);
+    make_dir(logdir);
+    pmx_strlcpy(out, appdir, n);
+}
+
+int main(int argc, char **argv) {
+    (void)argc;
+    (void)argv;
+
+    char appdir[PMX_MAX_PATH];
+    ensure_app_dir(appdir, sizeof(appdir));
+
+    char logpath[PMX_MAX_PATH];
+#if defined(_WIN32)
+    snprintf(logpath, sizeof(logpath), "%s\\logs\\proximight.log", appdir);
+#else
+    snprintf(logpath, sizeof(logpath), "%s/logs/proximight.log", appdir);
+#endif
+    pmx_log_init(logpath, PMX_LOG_INFO);
+    PMX_LOGI("%s %s starting", PMX_APP_NAME, PMX_VERSION_STRING);
+
+    pmx_net_init();
+
+    pmx_engine *engine = pmx_engine_create();
+    if (engine == NULL) {
+        PMX_LOGE("failed to create engine");
+        pmx_log_shutdown();
+        return 1;
+    }
+
+    if (!guix_init("ProxiMight", 1200, 780)) {
+        fprintf(stderr, "ProxiMight: failed to create the application window.\n");
+        PMX_LOGE("guix_init failed (no window/GL context)");
+        pmx_engine_destroy(engine);
+        pmx_net_shutdown();
+        pmx_log_shutdown();
+        return 1;
+    }
+
+    gui_app *app = gui_app_create(engine);
+    if (app == NULL) {
+        guix_shutdown();
+        pmx_engine_destroy(engine);
+        pmx_net_shutdown();
+        pmx_log_shutdown();
+        return 1;
+    }
+    gui_app_apply_theme(app);
+
+    while (!guix_should_close()) {
+        pmx_engine_pump(engine);
+        guix_begin_frame();
+        gui_app_frame(app);
+        float r = 0, g = 0, b = 0;
+        gui_app_bg(app, &r, &g, &b);
+        guix_end_frame(r, g, b);
+    }
+
+    /* Persist the working profile on exit (best effort). */
+    pmx_engine_save_profile(engine, app->profile_path);
+
+    gui_app_destroy(app);
+    guix_shutdown();
+    pmx_engine_destroy(engine);
+    pmx_net_shutdown();
+    PMX_LOGI("%s exiting", PMX_APP_NAME);
+    pmx_log_shutdown();
+    return 0;
+}
