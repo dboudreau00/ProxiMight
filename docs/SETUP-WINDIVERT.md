@@ -90,32 +90,124 @@ the destinations they're reaching, each classified by your rules.
 - ❌ **Multi-hop chains and IPv6 are refused, not approximated.** A chain is
   never quietly proxied through only its first hop.
 
-## Trying enforcement without breaking your machine
+## The wire test — proving the packet rewrite
 
-Enforcement gates **real, system-wide** traffic. Two safety facts first: closing
-ProxiMight (or the process dying) tears down the WinDivert handles and traffic
-returns to normal immediately, and `Stop` does the same. So the blast radius is
-bounded — but set yourself up so a mistake is boring:
+This is the **one experiment** standing between ProxiMight and being a real
+proxifier. Everything it depends on is built, unit-tested and reviewed; what has
+never been observed is whether Windows accepts the rewritten loopback packets on
+a live machine. Until someone runs this, `caps.real` stays `false`.
 
-1. **Scope a rule to one throwaway app**, e.g. `curl.exe`, and leave the default
-   rule on `Direct`. Do *not* start with a rule matching your browser.
-2. **Disable or point the seeded "Browsers via Tor" rule somewhere real** — it
-   is a `Proxy` rule, and with no working proxy it fails closed, which would
-   block those apps.
-3. Have a **real, reachable proxy** configured, and confirm it green in the
-   Proxy checker first.
-4. Launch elevated and watch the log:
+### What you are trying to observe
+
+A proxied connection has to survive four hops. The test succeeds only if **all
+four** happen for the same flow:
+
+| # | Stage | Evidence |
+|---|---|---|
+| 1 | The socket layer sees the connect and resolves `PROXY` | `redirecting <app> -> <host>:<port> via '<proxy>'` |
+| 2 | Relay + NAT registration succeed, SYN allowed out | (no "cannot be redirected" line for that flow) |
+| 3 | The network layer rewrites it to loopback and the relay completes the proxy handshake | `[relay] <host>:<port> established through 1 hop(s)` |
+| 4 | Real bytes come back | your test command prints a real response |
+
+**Lines 1 and 3 are logged at DEBUG**, so you must pass `--log=debug` or you will
+see nothing and conclude, wrongly, that it failed.
+
+### Safety first
+
+Two facts bound the blast radius: closing ProxiMight (or the process dying) tears
+down the WinDivert handles and traffic returns to normal **immediately**, and
+`Stop` does the same. The real hazard is not permanence, it is scope — a
+non-sniff socket handle gates **every** outbound TCP/UDP connect on the machine
+while it is open.
+
+So set up for a boring mistake:
+
+1. **Have a real, reachable proxy** and confirm it **green in the Proxy checker**
+   before you touch the backend. A proxy that does not work turns step 2 into a
+   `BLOCKED` line for every matching flow.
+2. **Disable the seeded "Browsers via Tor" rule** (or point it at your working
+   proxy). It is a `Proxy` rule aimed at `127.0.0.1:9050`; with no Tor running it
+   fails closed and blocks your browsers.
+3. **Scope your test rule to one throwaway app** — `curl.exe` — and leave the
+   default rule on `Direct`. Do *not* start with a rule matching your browser.
+4. **Use an IP, not a hostname, in the rule's host field** (or leave it blank and
+   match on the app). The backend reports numeric addresses only, so a host-NAME
+   pattern can never match — the app warns about this now, but it is the most
+   common way to conclude "redirection is broken" when the rule simply never
+   fired.
+5. Keep a second, non-elevated terminal open. If the GUI becomes unresponsive
+   while holding the handle, `Stop-Process -Name proximight -Force` from there
+   restores connectivity instantly.
+
+### Run it
 
 ```bash
-Start-Process .\build\windows-debug\bin\proximight.exe -Verb RunAs -ArgumentList "--backend=platform","--panel=connections"
+Start-Process .\build\windows-release\bin\proximight.exe -Verb RunAs -ArgumentList "--backend=platform","--panel=connections","--log=debug"
 ```
 
-5. Press **Start**, then exercise only your test app. The log will show
-   `redirecting <app> -> <host>:<port> via '<proxy>'` and the relay will report
-   whether the proxy handshake succeeded.
+Press **Start**. You should immediately see:
 
-If anything looks wrong, press **Stop** or close the window — that is the whole
-recovery procedure.
+```
+[relay] listening on 127.0.0.1:<port>
+[backend:windivert] ENFORCING: real connections are now gated by your rules
+```
+
+Then, from an ordinary prompt, exercise **only** the test app:
+
+```bash
+curl.exe -sS -o NUL -w "%{http_code}\n" http://example.com
+```
+
+### Reading the result
+
+**Success** looks like this in `%APPDATA%\ProxiMight\logs\proximight.log`:
+
+```
+[backend:windivert] redirecting curl.exe -> 93.184.216.34:80 via 'My proxy' (1 hop(s))
+[relay] 93.184.216.34:80 established through 1 hop(s), first 'My proxy'
+```
+
+plus `curl` printing `200`. On **Stop**, the summary line reports how many
+packets were actually rewritten:
+
+```
+[backend:windivert] stopped (N allowed, N blocked, N packets redirected)
+```
+
+A non-zero **packets redirected** with a successful `curl` is the result that
+justifies flipping `caps.real`.
+
+**Independent confirmation** (worth doing — it rules out "it worked but went
+direct"): compare what the far end sees.
+
+```bash
+curl.exe -sS https://api.ipify.org        # through the rule -> should be the PROXY's IP
+```
+
+If that returns your own IP, the flow went direct and the rewrite did **not**
+work, regardless of what the log says.
+
+### Failure modes and what they mean
+
+| What you see | Meaning |
+|---|---|
+| `access denied — must run as Administrator` | Not elevated. |
+| No `redirecting` line at all | The rule never matched. Check the app name, and that you did not use a host **name** pattern. |
+| `cannot be redirected (no usable proxy resolved)` | The rule's target proxy is missing or disabled. |
+| `... — BLOCKING (fail closed)` | Working as designed: it refused to leak rather than send unproxied. Fix the proxy. |
+| `[relay] no destination registered for source port N` | The network layer redirected a flow the socket layer never registered — a genuine bug worth reporting. |
+| `redirecting` appears but no `established` | The rewrite reached the relay but the proxy handshake failed — check the proxy, then the checker. |
+| `redirecting` + `established` but curl hangs | The reply path is not being rewritten back. **This is the interesting failure** — it is what the experiment is really testing. |
+
+### If it works
+
+Flip `caps.real` to `true` in `src/backend/windows/backend_windivert.c` (one
+line, next to `caps.can_block`), rebuild, and the "not redirecting real traffic"
+banner retires itself. Record what you saw in `Continue.md` §10 — the whole point
+of that section is that claims there are backed by observation.
+
+If anything looks wrong at any point, press **Stop** or close the window. That is
+the entire recovery procedure.
 
 ## Uninstalling
 

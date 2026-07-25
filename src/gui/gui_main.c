@@ -46,6 +46,18 @@ static void ensure_app_dir(char *out, size_t n) {
     pmx_strlcpy(out, appdir, n);
 }
 
+/* Map a --log=<level> argument to a level; -1 if unknown. */
+static int log_level_from_name(const char *name) {
+    static const char *const names[] = {"trace", "debug", "info",
+                                        "warn",  "error", "off"};
+    for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
+        if (strcmp(name, names[i]) == 0) {
+            return i; /* matches the pmx_log_level enum order */
+        }
+    }
+    return -1;
+}
+
 /* Map a --panel=<name> argument to a gui_nav value; -1 if unknown. */
 static int panel_from_name(const char *name) {
     static const char *const names[GUI_NAV__COUNT] = {
@@ -71,7 +83,25 @@ int main(int argc, char **argv) {
 #else
     snprintf(logpath, sizeof(logpath), "%s/logs/proximight.log", appdir);
 #endif
-    pmx_log_init(logpath, PMX_LOG_INFO);
+    /* Scan for --log=<level> before initializing, so the very first lines are
+     * captured at the requested verbosity. The redirect path's key evidence
+     * ("redirecting ... via", the relay's "established through N hop(s)") is
+     * logged at DEBUG, so verifying the packet rewrite needs --log=debug. */
+    pmx_log_level level = PMX_LOG_INFO;
+    for (int i = 1; i < argc; i++) {
+        if (strncmp(argv[i], "--log=", 6) == 0) {
+            int lv = log_level_from_name(argv[i] + 6);
+            if (lv >= 0) {
+                level = (pmx_log_level)lv;
+            } else {
+                fprintf(stderr,
+                        "unknown --log value: %s (use trace|debug|info|warn|"
+                        "error|off)\n",
+                        argv[i] + 6);
+            }
+        }
+    }
+    pmx_log_init(logpath, level);
     PMX_LOGI("%s %s starting", PMX_APP_NAME, PMX_VERSION_STRING);
 
     pmx_net_init();

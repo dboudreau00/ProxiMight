@@ -110,6 +110,8 @@ Note: `CMakePresets.json` only defines a `windows-debug` **test** preset, so
 --panel=<name>        dashboard|proxies|rules|chains|vpn|connections|checker|lockdown|settings
 --autostart           start the engine immediately
 --backend=platform    switch to the real WinDivert backend (needs Administrator)
+--log=<level>         trace|debug|info|warn|error|off (default info). REQUIRED for
+                      the wire test: the redirect evidence is at DEBUG
 --import-vpn=<path>   import a .ovpn/.conf at startup
 --trace=<host>        kick off an MTR path scan
 ```
