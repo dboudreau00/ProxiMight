@@ -30,6 +30,27 @@ int main(void) {
     CHECK(pmx_port_spec_validate("80,443,1000-2000") == PMX_OK);
     CHECK(pmx_port_spec_validate("80,,-bad") == PMX_ERR_PARSE);
 
+    /* Spaces around the dash must still mean a RANGE. Regression: "8000 - 8080"
+     * used to match only the two endpoints, so a Block rule on that spec let
+     * :8050 straight out. match() and validate() must agree. */
+    CHECK(pmx_port_spec_match("8000 - 8080", 8050));
+    CHECK(pmx_port_spec_match("8000 - 8080", 8000));
+    CHECK(pmx_port_spec_match("8000 - 8080", 8080));
+    CHECK(!pmx_port_spec_match("8000 - 8080", 8081));
+    CHECK(pmx_port_spec_validate("8000 - 8080") == PMX_OK);
+    CHECK(pmx_port_spec_match("8000- 8080", 8050));
+    CHECK(pmx_port_spec_match("8000 -8080", 8050));
+    CHECK(pmx_port_spec_validate("8000 -8080") == PMX_OK);
+    CHECK(pmx_port_spec_match("80, 443, 1000 - 2000", 1500));
+
+    /* A freshly created rule must be INERT: it has empty patterns, so it
+     * matches every connection. Defaulting to PROXY with no target made it
+     * resolve to "proxy via nothing" the moment it was added. */
+    pmx_rule fresh;
+    pmx_rule_init(&fresh);
+    CHECK_EQ_INT(fresh.action, PMX_ACTION_DIRECT);
+    CHECK_EQ_INT(fresh.target_kind, PMX_TARGET_NONE);
+
     /* Rule matching. */
     pmx_rule r;
     pmx_rule_init(&r);

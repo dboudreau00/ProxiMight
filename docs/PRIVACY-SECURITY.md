@@ -56,6 +56,27 @@ with anything real.
    firewall — it logs what it *would* block but does not actually block. Do not
    rely on it to prevent leaks yet. Real WFP/pf enforcement is Phase 2/3.
 
+   **Three state-machine bugs were fixed on 2026-07-24** — worth knowing because
+   they all made lockdown *claim* a protection it wasn't providing:
+   - **Changing the mode while armed did nothing.** `set_policy` only copied the
+     struct. Switching Off → *fail closed* (or *fail open* → *fail closed*) left
+     the state at `INACTIVE`/`FAILED_OPEN`, and the trip branch only fires from
+     `ARMED_HEALTHY` — so the kill switch could **never engage again for the rest
+     of the session**, silently. Reverse direction: switching to Off left the
+     firewall engaged forever with a stale label. Both now reconcile enforcement
+     with the new mode.
+   - **An unrecognized mode degraded to fail-open** while reporting "Armed —
+     healthy". The profile parser casts the JSON int straight to the enum, so a
+     corrupt or hand-edited profile could disable the kill switch invisibly.
+     Unknown modes now clamp to **fail closed**.
+   - **A failed `engage()` was reported as "Tripped — blocking".** The firewall's
+     status was discarded and a NULL firewall counted as success. This matters
+     most when real WFP lands, since it needs Administrator: an unelevated run
+     would have shown a reassuring red "blocking" shield while nothing was
+     blocked. A failed engage now reports `FAILED_OPEN` and logs an error.
+
+   All four are covered by new cases in `test_chain_failover`.
+
 3. **Egress-IP measurement is a deliberate leak.** The checker's optional
    "measure egress IP" makes a real request through the proxy to a third-party
    IP-echo service, revealing your use of that proxy to that service. It is
@@ -83,6 +104,60 @@ with anything real.
    the elevated wire test; the serious mid-stream eviction leak is gone either
    way. Covered by `test_nat`.
 
+6. **Checker robustness gaps against a hostile proxy (partly open).** A proxy you
+   configure is trusted to move your bytes, but it is still a remote party that
+   can misbehave. Two issues were fixed: `pmx_recv_exact` now bounds the **whole**
+   read rather than each `recv()` (a proxy dribbling one byte at a time used to
+   stretch a nominal 5 s handshake into tens of minutes, pinning the single
+   checker worker — and because the lockdown state machine only advances on a
+   *completed* health probe, that stalled the kill switch instead of tripping it),
+   and persisted timeouts/counters are clamped on load (a hand-edited
+   `"timeout_ms": -1` became `(DWORD)0xFFFFFFFF` ≈ 49 days inside `IcmpSendEcho`,
+   on a thread that shutdown then joins forever).
+
+   **Still open, tracked here rather than hidden:**
+   - `pmx_tcp_connect` applies its timeout **per resolved address**, so a name
+     with N blackholed A/AAAA records takes N × timeout despite the header
+     promising a total. It multiplies any checker stall.
+   - `pmx_checker_destroy` **drains** the queued jobs instead of discarding them:
+     queueing many checks against unreachable hosts and then quitting blocks the
+     GUI thread until the backlog finishes. There is no per-job cancel flag.
+   Neither is a data leak; both are availability/robustness. Fixing them well
+   means giving jobs a cancel flag and a real deadline, which is a follow-up.
+
+7. **Host-NAME rules do not match on the WinDivert backend — they silently never
+   fire.** ⚠️ This one is unfixed and matters. `wd_pump` fills `dst_host` from
+   `WinDivertHelperFormatIPv4Address` / `...IPv6Address`, i.e. **always a numeric
+   IP literal**, and `pmx_rule_matches` globs `host_pattern` against exactly that
+   string. So a rule like `*.doubleclick.net` (Block) or `*.example.com` (Proxy)
+   can never match real traffic: the app resolves the name itself and connects to
+   `142.250.185.10`, the rule falls through, and the connection takes the default
+   action. The Connections view shows it as an ordinary Direct/Default row, so
+   nothing looks wrong. The rules panel's own placeholder text (`*.example.com;10.*`)
+   actively teaches the pattern that doesn't work.
+
+   Consequences today: numeric host patterns (`10.*`, `127.*`, `192.168.*`) work;
+   names do not. In the seeded "Local & LAN direct" rule, the `localhost` and
+   `*.local` segments are dead while the three numeric ones work.
+
+   Fixing it properly is a design decision, not a patch — reverse-resolving every
+   connection would be slow and would itself leak DNS, so the likely answer is to
+   capture the name at resolution time (or via the app's DNS query) and/or to have
+   the UI refuse/flag name patterns while the active backend can't honour them.
+   Until then, **write host rules as IPs/CIDR-ish globs**, and treat a
+   name-based rule as documentation rather than enforcement.
+
+8. **An invalid port spec is not enforced consistently.** The rules editor only
+   *warns* about a spec that fails `pmx_port_spec_validate` — it still stores it,
+   and `pmx_port_spec_match` then parses it leniently. The common typo
+   `8000 - 8080` was the dangerous case (it matched only the two endpoints, so a
+   Block rule missed everything between); that now parses as a proper range.
+   Still open: a spec the validator rejects outright, e.g. `-1-70000`, is treated
+   by `match` as 0-65535 — a Direct rule with that spec matches every port and
+   shadows every Proxy/Block rule under it. `pmx_profile_validate` reports such
+   specs, but nothing forces the user to fix one. The clean fix is to refuse to
+   store an invalid spec, or to skip-and-loudly-log such a rule in the engine.
+
 ## VPN configs — a deliberate exception to the plaintext problem
 
 Proxy passwords are stored in the profile in cleartext (issue 1 above). VPN
@@ -100,11 +175,35 @@ raw bytes of the parsed struct to prove no secret leaked into it.
 **If you extend the VPN model, do not add a field that holds key material.**
 That would turn a known wart into a serious problem.
 
-A related hazard the parser handles: text inside an inline `<ca>`/`<key>` block
-is never interpreted as configuration. A certificate body containing the line
+A related hazard the parser handles: text inside an inline block is never
+interpreted as configuration. A certificate body containing the line
 `remote evil.example.com 1234` must not add a tunnel endpoint — that would be
 config injection with real consequences (traffic sent somewhere you never
 chose). There is a test for exactly that.
+
+**This defence was too narrow until 2026-07-24 and has been widened.** It used to
+allowlist ten known tags (`ca`, `cert`, `dh`, `key`, `tls-auth`, …) and parse the
+body of *every other* `<tag>` block as configuration. OpenVPN treats **any**
+`<tag>…</tag>` as an inline file, so a `remote` line hidden inside a block we
+didn't recognize — `<auth-user-pass>`, `<crl-verify>`, `<peer-fingerprint>`,
+`<http-proxy-user-pass>` — was injected as a real tunnel endpoint. That is worse
+than it first sounds: `pmx_engine` copies every parsed VPN endpoint into the
+**lockdown allowlist**, so a hostile `.ovpn` could punch an attacker-chosen
+host:port hole straight through the kill switch. The old test passed only because
+it happened to use `<ca>`.
+
+The parser now **skips every inline block by default** (`<connection>` is the one
+deliberate exception, because its body really is configuration) and matches the
+closing tag **case-sensitively**, like OpenVPN — a stray `</CA>` no longer ends a
+`<ca>` block early, which previously resumed parsing at a point OpenVPN still
+treats as certificate data. `test_vpn` now covers four unrecognized-tag
+injections and the mis-cased-close case.
+
+**Not defended, and worth knowing:** an imported `.ovpn` can still carry
+`script-security 2` plus `up <command>`, which **openvpn.exe itself** will
+execute. ProxiMight neither strips nor surfaces those directives, and the parsed
+summary shown in the UI does not mention them — so treat a `.ovpn` from an
+untrusted source as you would any executable script.
 
 ## Network path diagnostics leak differently
 

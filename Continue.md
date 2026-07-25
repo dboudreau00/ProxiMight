@@ -335,8 +335,22 @@ Priority order if you continue:
    logging intent. Needs Administrator.
 4. **IPv6 and UDP** (SOCKS5 UDP associate) in the redirect path.
 5. **HTTPS proxy** — needs a TLS library (mbedTLS/BearSSL via FetchContent).
-6. **An independent security review.** This is a leak-sensitive tool written
-   fast; it has never been reviewed by anything but its author.
+6. **An independent security review.** 🔶 **A first real pass happened 2026-07-24**
+   (fan-out review across lockdown / VPN / checker+net / engine+rules, every
+   finding independently re-verified against the source before acting). It found
+   and fixed: a kill switch that silently never engaged after a mode change; an
+   unrecognized lockdown mode degrading to fail-open; a failed `engage()` being
+   reported as "blocking"; **config injection through any unrecognized `.ovpn`
+   inline block** (which fed the lockdown allowlist); a Winsock refcount race
+   that could `WSACleanup()` live sockets; a per-`recv` timeout that let a
+   hostile proxy stall the kill switch; unvalidated persisted timeouts; a
+   shutdown use-after-free; a new rule defaulting to "proxy via nothing"; and a
+   `8000 - 8080` port spec silently matching only its endpoints.
+   **Still open and worth a look:** host-NAME rules never match on the WinDivert
+   backend (§ PRIVACY-SECURITY #7) — the biggest remaining correctness gap;
+   invalid port specs still enforce leniently (#8); checker cancellation and
+   per-address connect timeouts (#6); OpenVPN's unauthenticated management
+   socket and `pmx_proc_run`'s 4 KB pipe deadlock. Still no *external* review.
 7. macOS: `pf`+`utun` dev backend, then the NetworkExtension system extension
    (requires Apple's special-approval entitlement).
 
@@ -358,6 +372,14 @@ Priority order if you continue:
   or it will never be detected.
 - **`'vswhere.exe' is not recognized`** printed during dev-shell activation is
   **harmless** — the toolchain still resolves (you'll see cmake/ninja/cl paths).
+- **Smart App Control can block a freshly-built test exe.** A ctest run showed
+  `test_nat ***Not Run (0.00 sec)` and running it by hand gave *"An Application
+  Control policy has blocked this file."* The binary existed and the code was
+  fine — Windows Smart App Control / WDAC blocks newly-compiled **unsigned**
+  executables it has no reputation for, **by file hash**, so copying it elsewhere
+  does not help. Fix: delete that exe and rebuild (a fresh link changes the hash);
+  it then ran 37 checks / 0 failures. Don't chase a phantom code bug: `***Not Run`
+  with 0.00 sec means *couldn't launch*, not *assertion failed*.
 - **Never run `--backend=platform` elevated casually.** With a PROXY rule in the
   profile it fails closed and blocks that traffic machine-wide. Disable the seeded
   "Browsers via Tor" rule first.

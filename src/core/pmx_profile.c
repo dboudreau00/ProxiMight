@@ -533,6 +533,23 @@ static void rule_to_json(cJSON *o, const pmx_rule *r) {
     cJSON_AddNumberToObject(o, "target_id", (double)r->target_id);
 }
 
+/* Clamp a persisted integer into a sane range.
+ *
+ * Profile JSON is not trusted input: it can be hand-edited, shared between
+ * users, or written by another build. Timeouts in particular are cast to DWORD
+ * deep in the checker (IcmpSendEcho) and to a timeval in select(), so a negative
+ * or absurd value becomes a multi-week wait on a worker thread that nothing can
+ * interrupt — which then hangs shutdown, because destroy joins that thread. */
+static int clamp_int(int v, int lo, int hi) {
+    if (v < lo) {
+        return lo;
+    }
+    if (v > hi) {
+        return hi;
+    }
+    return v;
+}
+
 static void rule_from_json(const cJSON *o, pmx_rule *r) {
     pmx_rule_init(r);
     r->id = (pmx_id)pmx_json_int(o, "id", 0);
@@ -718,7 +735,8 @@ pmx_status pmx_profile_from_json(pmx_profile *pf, const char *json) {
                               sizeof(pf->settings.check.probe_host), "example.com");
             pf->settings.check.probe_port =
                 (pmx_port)pmx_json_int(ck, "probe_port", 443);
-            pf->settings.check.timeout_ms = pmx_json_int(ck, "timeout_ms", 5000);
+            pf->settings.check.timeout_ms =
+                clamp_int(pmx_json_int(ck, "timeout_ms", 5000), 500, 30000);
             pf->settings.check.measure_egress_ip =
                 pmx_json_bool(ck, "measure_egress_ip", false);
             pf->settings.check.measure_ping = pmx_json_bool(ck, "measure_ping", true);
@@ -739,11 +757,11 @@ pmx_status pmx_profile_from_json(pmx_profile *pf, const char *json) {
         pf->lockdown.block_dns_leak = pmx_json_bool(ld, "block_dns_leak", true);
         pf->lockdown.block_ipv6 = pmx_json_bool(ld, "block_ipv6", true);
         pf->lockdown.health_interval_ms =
-            pmx_json_int(ld, "health_interval_ms", 4000);
+            clamp_int(pmx_json_int(ld, "health_interval_ms", 4000), 500, 600000);
         pf->lockdown.failures_before_trip =
-            pmx_json_int(ld, "failures_before_trip", 2);
+            clamp_int(pmx_json_int(ld, "failures_before_trip", 2), 1, 100);
         pf->lockdown.successes_before_restore =
-            pmx_json_int(ld, "successes_before_restore", 2);
+            clamp_int(pmx_json_int(ld, "successes_before_restore", 2), 1, 100);
     }
 
     const cJSON *parr = cJSON_GetObjectItemCaseSensitive(root, "proxies");

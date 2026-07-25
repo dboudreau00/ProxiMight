@@ -36,29 +36,38 @@ static int pmx_last_err(void) { return errno; }
 
 /* ------------------------------------------------------------------- init */
 #if defined(_WIN32)
-static int g_wsa_refs = 0;
+/* Interlocked, NOT a plain int: init/shutdown are called from the GUI thread,
+ * both checker workers, the MTR worker and the relay. A non-atomic ++/-- loses
+ * updates under that concurrency, and an undercount eventually takes the
+ * refcount to 0 while sockets are still open — WSACleanup() then deallocates
+ * EVERY socket in the process (relay listener plus every live proxied
+ * connection) and subsequent calls fail with WSANOTINITIALISED. Taking the
+ * 0->1 and 1->0 edges from the interlocked result makes them exact. */
+static volatile LONG g_wsa_refs = 0;
 #endif
 
 pmx_status pmx_net_init(void) {
 #if defined(_WIN32)
-    if (g_wsa_refs == 0) {
+    if (InterlockedIncrement(&g_wsa_refs) == 1) {
         WSADATA wsa;
         if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+            InterlockedDecrement(&g_wsa_refs);
             return PMX_ERR_NET;
         }
     }
-    g_wsa_refs++;
 #endif
     return PMX_OK;
 }
 
 void pmx_net_shutdown(void) {
 #if defined(_WIN32)
-    if (g_wsa_refs > 0) {
-        g_wsa_refs--;
-        if (g_wsa_refs == 0) {
-            WSACleanup();
-        }
+    LONG refs = InterlockedDecrement(&g_wsa_refs);
+    if (refs == 0) {
+        WSACleanup();
+    } else if (refs < 0) {
+        /* Unbalanced shutdown: clamp at zero rather than letting the count go
+         * negative (which would make a later 0->1 edge skip WSAStartup). */
+        InterlockedIncrement(&g_wsa_refs);
     }
 #endif
 }
@@ -199,8 +208,23 @@ pmx_status pmx_send_all(pmx_socket s, const void *buf, size_t len) {
 pmx_status pmx_recv_exact(pmx_socket s, void *buf, size_t len, int timeout_ms) {
     char *p = (char *)buf;
     size_t got = 0;
+    /* `timeout_ms` bounds the WHOLE read, not each recv(). Re-arming it per
+     * iteration made the total scale with the number of bytes: a peer that
+     * dribbles one byte just under the limit could stretch a nominal 5 s read
+     * into tens of minutes, pinning the single checker worker — and because the
+     * lockdown state machine only advances on a COMPLETED health probe, a
+     * hostile proxy could stall the kill switch instead of tripping it. */
+    uint64_t start = pmx_now_ms();
     while (got < len) {
-        pmx_status w = wait_ready(s, false, timeout_ms);
+        int remaining = timeout_ms;
+        if (timeout_ms > 0) {
+            uint64_t elapsed = pmx_now_ms() - start;
+            if (elapsed >= (uint64_t)timeout_ms) {
+                return PMX_ERR_TIMEOUT;
+            }
+            remaining = (int)((uint64_t)timeout_ms - elapsed);
+        }
+        pmx_status w = wait_ready(s, false, remaining);
         if (w != PMX_OK) {
             return w;
         }

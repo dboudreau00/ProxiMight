@@ -36,7 +36,14 @@ void pmx_log_set_level(pmx_log_level min_level);
 pmx_log_level pmx_log_get_level(void);
 
 /* Register/replace the secondary sink (e.g. the GUI log panel). Pass NULL fn
- * to remove. Thread-safe. */
+ * to remove. Thread-safe.
+ *
+ * LIFETIME RULE: pmx_logv captures (fn, user) under the log mutex but calls the
+ * sink OUTSIDE it, so unregistering does NOT wait for a call already in flight.
+ * Passing NULL is therefore not enough to make `user` safe to free — you must
+ * first ensure no other thread can still be logging (join them). Concretely:
+ * tear down anything that owns worker threads BEFORE freeing whatever `user`
+ * points at. See the shutdown ordering in gui_main.c. */
 void pmx_log_set_sink(pmx_log_sink_fn fn, void *user);
 
 void pmx_log(pmx_log_level level, const char *fmt, ...) PMX_PRINTF(2, 3);

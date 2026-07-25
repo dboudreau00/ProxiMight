@@ -104,6 +104,13 @@ static void rule_editor(gui_app *app, pmx_rule *r, size_t index) {
     }
 
     if (r->action == PMX_ACTION_PROXY) {
+        /* Repair unconditionally, not just when the combo above CHANGES: a rule
+         * that is already Proxy never fires that callback, so target_kind could
+         * sit at NONE while the picker below happily shows a selected proxy —
+         * and the engine would resolve the rule to zero hops (un-routable). */
+        if (r->target_kind == PMX_TARGET_NONE) {
+            r->target_kind = PMX_TARGET_PROXY;
+        }
         gui_vspace(6 * s);
         gui_field_label("Route via");
         int kind = (r->target_kind == PMX_TARGET_CHAIN) ? 1 : 0;

@@ -270,15 +270,22 @@ static bool is_secret_tag(const char *tag) {
     return false;
 }
 
-/* Certificate-ish inline blocks: skipped too, but not "secret". */
-static bool is_inline_tag(const char *tag) {
-    static const char *const tags[] = {"ca", "cert", "dh", "extra-certs"};
-    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
-        if (ci_eq(tag, tags[i])) {
-            return true;
-        }
-    }
-    return is_secret_tag(tag);
+/* OpenVPN treats ANY <tag> … </tag> as an inline *file* whose body is data, not
+ * configuration. We must do the same, and default to skipping.
+ *
+ * This used to allowlist ten known tags (ca/cert/dh/key/tls-auth/…) and parse
+ * the body of everything else as directives — so a config could hide
+ * `remote evil.example.com 443` inside a block we didn't recognize
+ * (<auth-user-pass>, <crl-verify>, <peer-fingerprint>, <http-proxy-user-pass>, …)
+ * and have it added as a tunnel endpoint. pmx_engine copies every parsed
+ * endpoint into the lockdown ALLOWLIST, so that punched an attacker-chosen hole
+ * straight through the kill switch — the exact config-injection this parser
+ * exists to prevent. The old test only passed because it used <ca>.
+ *
+ * `<connection>` is the one deliberate exception: its body really is
+ * configuration, and OpenVPN parses it as such. */
+static bool is_parsed_container_tag(const char *tag) {
+    return ci_eq(tag, "connection");
 }
 
 pmx_status pmx_vpn_parse_openvpn(const char *text, pmx_vpn *out) {
@@ -317,7 +324,12 @@ pmx_status pmx_vpn_parse_openvpn(const char *text, pmx_vpn *out) {
                 if (gt != NULL) {
                     *gt = '\0';
                 }
-                if (ci_eq(close_tag, skipping_tag)) {
+                /* Case-SENSITIVE, like OpenVPN: if we ended <ca> on a stray
+                 * </CA>, we would resume parsing at a point OpenVPN still
+                 * considers certificate data — and a `remote` line placed
+                 * there would be injected. Not matching just keeps skipping,
+                 * which fails closed. */
+                if (strcmp(close_tag, skipping_tag) == 0) {
                     skipping_tag[0] = '\0';
                 }
             }
@@ -331,13 +343,13 @@ pmx_status pmx_vpn_parse_openvpn(const char *text, pmx_vpn *out) {
             if (gt != NULL) {
                 *gt = '\0';
             }
-            if (is_inline_tag(tag)) {
+            /* Skip EVERY inline block by default; only <connection> is parsed. */
+            if (!is_parsed_container_tag(tag)) {
                 if (is_secret_tag(tag)) {
                     out->has_inline_secrets = true;
                 }
                 pmx_strlcpy(skipping_tag, tag, sizeof(skipping_tag));
             }
-            /* Non-secret containers such as <connection> are parsed inline. */
             continue;
         }
         if (line[0] == '<' && line[1] == '/') {

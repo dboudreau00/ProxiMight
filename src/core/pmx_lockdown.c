@@ -168,22 +168,105 @@ void pmx_lockdown_destroy(pmx_lockdown *ld) {
     free(ld);
 }
 
-void pmx_lockdown_set_policy(pmx_lockdown *ld, const pmx_lockdown_policy *policy) {
-    if (ld == NULL || policy == NULL) {
-        return;
-    }
-    ld->policy = *policy;
-}
-
 static bool mode_blocks(pmx_lockdown_mode m) {
     return m == PMX_LOCKDOWN_FAIL_CLOSED || m == PMX_LOCKDOWN_FAIL_BACKUP;
 }
 
-static void apply_engage(pmx_lockdown *ld) {
+/* A mode we don't recognize (corrupt or hand-edited profile — pmx_profile.c
+ * casts the JSON int straight to the enum) must never silently mean "never
+ * block": every non-blocking path here would then report "Armed — healthy"
+ * while enforcing nothing. For a kill switch the safe default is to block. */
+static pmx_lockdown_mode sanitize_mode(pmx_lockdown_mode m) {
+    switch (m) {
+    case PMX_LOCKDOWN_OFF:
+    case PMX_LOCKDOWN_FAIL_CLOSED:
+    case PMX_LOCKDOWN_FAIL_BACKUP:
+    case PMX_LOCKDOWN_FAIL_OPEN:
+        return m;
+    default:
+        break;
+    }
+    PMX_LOGW("[lockdown] unrecognized mode %d in policy — treating it as fail "
+             "closed rather than letting traffic through.",
+             (int)m);
+    return PMX_LOCKDOWN_FAIL_CLOSED;
+}
+
+/* Engage the firewall. Returns the firewall's status so callers can tell the
+ * truth about whether enforcement actually happened — a NULL firewall is a
+ * FAILURE to enforce, not a silent success. */
+static pmx_status apply_engage(pmx_lockdown *ld) {
     if (ld->fw == NULL) {
+        return PMX_ERR_FIREWALL;
+    }
+    return ld->fw->engage(ld->fw, ld->allow, ld->allow_count, &ld->policy);
+}
+
+/* Bring the firewall and the reported state into line with the current policy.
+ * Called when arming and whenever the mode changes while armed.
+ *
+ * Without this, `set_policy` only copied the struct: switching Off/fail-open ->
+ * fail-closed left `state` at INACTIVE/FAILED_OPEN, and the trip branch in
+ * on_health only fires from ARMED_HEALTHY — so the kill switch could never
+ * engage, silently, for the rest of the session. The reverse (-> Off) left the
+ * firewall engaged forever with a stale state. */
+static pmx_status lockdown_reconcile(pmx_lockdown *ld) {
+    ld->fails = 0;
+    ld->succ = 0;
+
+    if (ld->policy.mode == PMX_LOCKDOWN_OFF) {
+        if (ld->fw != NULL && ld->fw->is_engaged(ld->fw)) {
+            ld->fw->disengage(ld->fw);
+        }
+        ld->state = PMX_LD_INACTIVE;
+        return PMX_OK;
+    }
+
+    if (mode_blocks(ld->policy.mode)) {
+        pmx_status st = PMX_OK;
+        if (ld->fw == NULL || !ld->fw->is_engaged(ld->fw)) {
+            st = apply_engage(ld); /* kill-switch: only the allowlist is reachable */
+        }
+        if (st != PMX_OK) {
+            /* We meant to block and could not (no firewall object, or WFP
+             * refused because we aren't elevated). Traffic is NOT blocked —
+             * report that instead of a reassuring "blocking". */
+            PMX_LOGE("[lockdown] could not engage the firewall (%s) — traffic is "
+                     "NOT being blocked.",
+                     pmx_status_str(st));
+            ld->state = PMX_LD_FAILED_OPEN;
+            return st;
+        }
+        ld->state = ld->policy.block_until_verified ? PMX_LD_TRIPPED_BLOCKING
+                                                     : PMX_LD_ARMED_HEALTHY;
+        return PMX_OK;
+    }
+
+    /* FAIL_OPEN never blocks — make sure nothing is left engaged behind us. */
+    if (ld->fw != NULL && ld->fw->is_engaged(ld->fw)) {
+        ld->fw->disengage(ld->fw);
+    }
+    ld->state = PMX_LD_ARMED_HEALTHY;
+    return PMX_OK;
+}
+
+void pmx_lockdown_set_policy(pmx_lockdown *ld, const pmx_lockdown_policy *policy) {
+    if (ld == NULL || policy == NULL) {
         return;
     }
-    ld->fw->engage(ld->fw, ld->allow, ld->allow_count, &ld->policy);
+    pmx_lockdown_mode prev = ld->policy.mode;
+    ld->policy = *policy;
+    ld->policy.mode = sanitize_mode(ld->policy.mode);
+
+    /* Only reconcile on an actual mode change: the settings panel calls this
+     * every frame, and re-engaging (and resetting the hysteresis counters) each
+     * frame would destroy the trip/restore behaviour entirely. */
+    if (ld->armed && ld->policy.mode != prev) {
+        lockdown_reconcile(ld);
+        PMX_LOGI("[lockdown] mode changed to %s -> %s",
+                 pmx_lockdown_mode_str(ld->policy.mode),
+                 pmx_lockdown_state_str(ld->state));
+    }
 }
 
 void pmx_lockdown_set_allowlist(pmx_lockdown *ld, const pmx_fw_endpoint *eps,
@@ -207,22 +290,11 @@ pmx_status pmx_lockdown_arm(pmx_lockdown *ld) {
         return PMX_ERR_INVALID_ARG;
     }
     ld->armed = true;
-    ld->fails = 0;
-    ld->succ = 0;
-    if (ld->policy.mode == PMX_LOCKDOWN_OFF) {
-        ld->state = PMX_LD_INACTIVE;
-        return PMX_OK;
-    }
-    if (mode_blocks(ld->policy.mode)) {
-        apply_engage(ld); /* kill-switch: only the allowlist is reachable */
-        ld->state = ld->policy.block_until_verified ? PMX_LD_TRIPPED_BLOCKING
-                                                     : PMX_LD_ARMED_HEALTHY;
-    } else { /* FAIL_OPEN never blocks */
-        ld->state = PMX_LD_ARMED_HEALTHY;
-    }
+    ld->policy.mode = sanitize_mode(ld->policy.mode);
+    pmx_status st = lockdown_reconcile(ld);
     PMX_LOGI("[lockdown] armed: %s -> %s", pmx_lockdown_mode_str(ld->policy.mode),
              pmx_lockdown_state_str(ld->state));
-    return PMX_OK;
+    return st;
 }
 
 pmx_status pmx_lockdown_disarm(pmx_lockdown *ld) {
@@ -269,20 +341,39 @@ pmx_status pmx_lockdown_on_health(pmx_lockdown *ld, bool healthy, bool *changed)
         ld->state = PMX_LD_ARMED_HEALTHY;
     } else if (!healthy && ld->state == PMX_LD_ARMED_HEALTHY &&
                ld->fails >= ld->policy.failures_before_trip) {
-        /* Proxy went down — act per policy. */
+        /* Proxy went down — act per policy. A failed engage must not be
+         * reported as a blocking state: nothing is actually blocked. */
         switch (ld->policy.mode) {
-        case PMX_LOCKDOWN_FAIL_CLOSED:
-            if (ld->fw != NULL && !ld->fw->is_engaged(ld->fw)) {
-                apply_engage(ld);
+        case PMX_LOCKDOWN_FAIL_CLOSED: {
+            pmx_status est = PMX_OK;
+            if (ld->fw == NULL || !ld->fw->is_engaged(ld->fw)) {
+                est = apply_engage(ld);
             }
-            ld->state = PMX_LD_TRIPPED_BLOCKING;
-            break;
-        case PMX_LOCKDOWN_FAIL_BACKUP:
-            if (ld->fw != NULL && !ld->fw->is_engaged(ld->fw)) {
-                apply_engage(ld);
+            if (est != PMX_OK) {
+                PMX_LOGE("[lockdown] tripped but could not engage the firewall "
+                         "(%s) — traffic is NOT being blocked.",
+                         pmx_status_str(est));
+                ld->state = PMX_LD_FAILED_OPEN;
+            } else {
+                ld->state = PMX_LD_TRIPPED_BLOCKING;
             }
-            ld->state = PMX_LD_FAILING_OVER;
             break;
+        }
+        case PMX_LOCKDOWN_FAIL_BACKUP: {
+            pmx_status est = PMX_OK;
+            if (ld->fw == NULL || !ld->fw->is_engaged(ld->fw)) {
+                est = apply_engage(ld);
+            }
+            if (est != PMX_OK) {
+                PMX_LOGE("[lockdown] failover could not engage the firewall "
+                         "(%s) — traffic is NOT being blocked.",
+                         pmx_status_str(est));
+                ld->state = PMX_LD_FAILED_OPEN;
+            } else {
+                ld->state = PMX_LD_FAILING_OVER;
+            }
+            break;
+        }
         case PMX_LOCKDOWN_FAIL_OPEN:
             if (ld->fw != NULL && ld->fw->is_engaged(ld->fw)) {
                 ld->fw->disengage(ld->fw);

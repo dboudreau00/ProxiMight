@@ -151,9 +151,16 @@ int main(int argc, char **argv) {
     /* Persist the working profile on exit (best effort). */
     pmx_engine_save_profile(engine, app->profile_path);
 
+    /* Tear the engine down FIRST. It owns the backend / checker / relay / VPN
+     * worker threads, and those threads log. The log sink points at `app`, and
+     * pmx_logv captures (sink, user) under the log mutex but invokes the sink
+     * OUTSIDE it — so unregistering the sink cannot stop a call already in
+     * flight. Freeing `app` while a worker sits between the capture and the call
+     * is a use-after-free. pmx_engine_destroy joins every one of those threads,
+     * so after it returns nothing can reach the sink but this thread. */
+    pmx_engine_destroy(engine);
     gui_app_destroy(app);
     guix_shutdown();
-    pmx_engine_destroy(engine);
     pmx_net_shutdown();
     PMX_LOGI("%s exiting", PMX_APP_NAME);
     pmx_log_shutdown();

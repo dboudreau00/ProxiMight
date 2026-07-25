@@ -123,6 +123,54 @@ int main(void) {
     CHECK(ov.full_tunnel);
     CHECK(ov.has_inline_secrets);
 
+    /* --- config injection via an UNRECOGNIZED inline block -------------------
+     * Regression: the parser used to allowlist ten known tags and parse the body
+     * of every other <tag> block as configuration. OpenVPN treats ANY <tag> as
+     * an inline file, so a `remote` hidden in one was injected as a real
+     * endpoint — and pmx_engine copies endpoints into the lockdown ALLOWLIST,
+     * i.e. a hostile config could punch a hole through the kill switch. */
+    static const char *const kInjectTags[] = {"auth-user-pass", "crl-verify",
+                                              "peer-fingerprint",
+                                              "http-proxy-user-pass"};
+    for (size_t i = 0; i < sizeof(kInjectTags) / sizeof(kInjectTags[0]); i++) {
+        char cfg[512];
+        snprintf(cfg, sizeof(cfg),
+                 "client\ndev tun\nproto udp\nremote real.example.com 1194\n"
+                 "<%s>\nalice\nhunter2\nremote evil.example.com 443 tcp\n"
+                 "auth LEAKEDSECRET extra\n</%s>\n",
+                 kInjectTags[i], kInjectTags[i]);
+        pmx_vpn inj;
+        CHECK(pmx_vpn_parse_openvpn(cfg, &inj) == PMX_OK);
+        CHECK_EQ_INT(inj.endpoint_count, 1); /* ONLY the real remote */
+        if (inj.endpoint_count >= 1) {
+            CHECK_STR_EQ(inj.endpoints[0].host, "real.example.com");
+        }
+        /* Nothing from inside the block may reach the struct at all. */
+        CHECK(!bytes_contain(&inj, sizeof(inj), "evil.example.com"));
+        CHECK(!bytes_contain(&inj, sizeof(inj), "LEAKEDSECRET"));
+    }
+
+    /* A stray mis-cased close must NOT end the block early (OpenVPN matches the
+     * closing tag case-sensitively; ending early resumes parsing at a point
+     * OpenVPN still treats as certificate data). */
+    const char *case_cfg = "client\nremote real.example.com 1194\n"
+                           "<ca>\n-----BEGIN CERTIFICATE-----\nAAAA\n"
+                           "</CA>\nremote evil2.example.com 8443\n</ca>\n";
+    pmx_vpn cv;
+    CHECK(pmx_vpn_parse_openvpn(case_cfg, &cv) == PMX_OK);
+    CHECK_EQ_INT(cv.endpoint_count, 1);
+    CHECK(!bytes_contain(&cv, sizeof(cv), "evil2.example.com"));
+
+    /* <connection> stays parsed inline — it really is configuration. */
+    const char *conn_cfg = "client\n<connection>\nremote c1.example.com 1195 tcp\n"
+                           "</connection>\n";
+    pmx_vpn cc;
+    CHECK(pmx_vpn_parse_openvpn(conn_cfg, &cc) == PMX_OK);
+    CHECK_EQ_INT(cc.endpoint_count, 1);
+    if (cc.endpoint_count == 1) {
+        CHECK_STR_EQ(cc.endpoints[0].host, "c1.example.com");
+    }
+
     /* A remote with no port inherits the global `port` directive. */
     const char *port_cfg = "proto tcp\nport 1195\nremote a.example.com\n";
     pmx_vpn pv;

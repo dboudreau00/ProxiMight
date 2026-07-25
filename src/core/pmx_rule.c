@@ -10,7 +10,15 @@ void pmx_rule_init(pmx_rule *r) {
     }
     memset(r, 0, sizeof(*r));
     r->enabled = true;
-    r->action = PMX_ACTION_PROXY;
+    /* DIRECT, not PROXY. A fresh rule has empty patterns, so it matches EVERY
+     * connection; defaulting to PROXY with target_kind == NONE resolved to a
+     * verdict of "proxy via nothing" (via_count == 0), which the backend treats
+     * as un-routable — blocking all traffic machine-wide under fail-closed, or
+     * letting it out direct under fail-open, from the instant "Add rule" is
+     * clicked and until the user finishes configuring it. Direct makes a new
+     * rule inert (it is appended last, so it behaves like the default rule)
+     * until the user deliberately gives it an action. */
+    r->action = PMX_ACTION_DIRECT;
     r->target_kind = PMX_TARGET_NONE;
     pmx_strlcpy(r->name, "New rule", sizeof(r->name));
 }
@@ -117,8 +125,14 @@ bool pmx_port_spec_match(const char *spec, pmx_port port) {
         }
         s = end;
         long b = a;
+        /* Tolerate spaces around the dash ("8000 - 8080"). Without this the
+         * range was never recognized: the spec silently degraded to the two
+         * endpoints only, so a Block rule on "8000 - 8080" let :8050 straight
+         * out. validate() accepts the same spacing, so the two agree. */
+        while (*s == ' ') s++;
         if (*s == '-') {
             s++;
+            while (*s == ' ') s++;
             b = strtol(s, &end, 10);
             if (end == s) {
                 b = a;
@@ -153,8 +167,10 @@ pmx_status pmx_port_spec_validate(const char *spec) {
             return PMX_ERR_PARSE;
         }
         s = end;
+        while (*s == ' ') s++; /* "8000 - 8080" — must agree with match() */
         if (*s == '-') {
             s++;
+            while (*s == ' ') s++;
             long b = strtol(s, &end, 10);
             if (end == s || b < 0 || b > 65535) {
                 return PMX_ERR_PARSE;
