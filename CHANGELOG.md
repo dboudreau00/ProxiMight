@@ -4,6 +4,104 @@ All notable changes to ProxiMight. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [SemVer](https://semver.org/), with `0.x` meaning the API can still move.
 
+## [Unreleased]
+
+A whole-project validation pass: both presets built and tested, the GUI inspected
+by screenshot, and a multi-agent read-only audit whose high-severity findings were
+each re-verified by hand against the source before anything was changed.
+
+### Fixed — proxy-bypass paths in the redirect layer
+
+All three would have sent traffic **direct** while the UI or log claimed it was
+being proxied. None had ever run on the wire (`caps.real` is still `false`), so
+none of them shipped as a live leak — but each was reachable the moment it did.
+
+- **A live flow lost its NAT mapping after 120 s.** Expiry was measured from the
+  CONNECT and nothing refreshed it, so every proxied connection outlasting the
+  TTL — a long download, SSH, a websocket — stopped being rewritten mid-stream
+  and its next segment left for the real destination from the real source IP.
+  That is precisely the bypass the table's no-evict-a-live-entry policy exists to
+  prevent, arrived at through the clock instead of through eviction. Expiry now
+  tracks **inactivity**, and a lookup counts as activity. Regression test added,
+  and confirmed to fail against the old behaviour.
+- **UDP with a `Proxy` verdict was allowed out unproxied.** The socket layer
+  accepts UDP and registered it with the relay and NAT table, but the network
+  filter begins `"tcp and"`, so no datagram was ever diverted — DNS and QUIC left
+  in the clear while the log said `redirecting`. UDP now fails closed like IPv6,
+  with the reason named in the warning.
+- **ProxiMight could proxify itself.** Nothing compared the connecting PID to our
+  own, so an ordinary "any application → proxy" rule matched the relay's own
+  connection to the upstream proxy, registered it, and the network layer rewrote
+  it back into the relay. The capture filter already prevented recapturing
+  packets we *inject*; this covers the ones we *originate*.
+- **The outbound rewrite matched on source port alone.** Ephemeral ports get
+  recycled, so a new connection elsewhere could inherit a still-live entry and be
+  dragged into the relay and handed the previous flow's destination. The packet's
+  destination must now match the one recorded.
+
+### Fixed — build integrity
+
+- **The build was not reproducible.** `cimgui` — which carries Dear ImGui as a
+  submodule — was fetched from `master`, so a clean configure on a different day
+  got a different imgui and an upstream push could break the build with no local
+  change. Pinned to an exact commit (imgui 1.92.8). glfw and cJSON were already
+  pinned.
+- **`PMX_WERROR=ON` could not build**, despite being the documented way to
+  tighten warnings: it failed 16 translation units. Third-party headers now come
+  in as `SYSTEM` so their warnings are not attributed to us, and two genuine
+  defects of our own are fixed — `pmx_socks.c` called `sscanf` with no
+  `<stdio.h>` and `test_netpath.c` called `pmx_sleep_ms` with no `pmx_net.h`.
+  Both were implicit declarations: a constraint violation since C99 that MSVC
+  only warns about, and in `sscanf`'s case undefined behaviour. clang and gcc
+  reject them outright, so `pmx_socks.c` — a *portable-core* file — would not
+  have compiled on the macOS path. The whole tree now builds warning-free with
+  `/WX`.
+
+### Fixed — GUI
+
+- **Numeric and text inputs collapsed inside multi-column form tables.** Cards
+  are auto-resizing children, which makes a table default to fit-to-content
+  sizing, and these widgets ask for width `-1` ("fill the column") — which has
+  nothing to resolve against. Lockdown rendered "Failures to trip" with a
+  zero-width box and clipped the health interval mid-digit; Settings did the same
+  to the probe port and host. The affected tables now declare stretch columns.
+- **"Save profile" rendered off the right edge** of every panel: the available
+  width was measured before the heading was drawn and then used to pad after it,
+  overshooting by exactly the heading's width. Right-alignment now measures from
+  the real cursor position and takes the button's width from the widget itself.
+- The window, taskbar and Alt-Tab now carry the interlocked chain-link mark,
+  rasterized from the same geometry the UI draws; `proximight.exe` carries it in
+  Explorer via an ICON resource.
+- The native title bar follows the theme instead of leaving a light Windows
+  caption on top of a dark UI.
+
+### Changed — claims corrected to match the code
+
+No behaviour change; these were places the project promised more than it does.
+
+- README and ROADMAP said the WinDivert backend "does not proxy or block yet".
+  **Blocking has worked since Phase 1b**; proxying is the unproven half.
+- README, `pmx_chain.h`, `pmx_lockdown.h` and the Lockdown panel described
+  **redundancy-chain failover and "fail to backup"** as working. Neither is
+  built: a redundancy chain takes hop 0 without consulting health, and
+  `FAIL_BACKUP` engages the firewall exactly like `FAIL_CLOSED` while labelling
+  the state "Failing over". Both are *safe* — they block rather than leak — but
+  they do not deliver continuity, and the mode's UI text now says so plainly.
+- README listed **HTTPS** among working proxy types; it returns `UNSUPPORTED`.
+- `SECURITY.md` pointed at GitHub private vulnerability reporting with no
+  fallback for when it is not switched on.
+- The blanket "every fix has a regression test" is now accurate about what the
+  unit suite can and cannot reach.
+
+### Known limitations unchanged
+
+Redirection is still unproven on the wire, lockdown still uses the stub firewall,
+there is still no external audit, and macOS is still uncompiled scaffolding. One
+thing the audit sharpened: the socket layer's byte order is only *self*-consistent
+with the packet layer, which reading cannot distinguish from *both* being wrong.
+If a wire test ever logs `redirecting` while `n_redirected` stays at 0, that is
+the first thing to check — there is now a DEBUG line for exactly this case.
+
 ## [0.1.0-alpha] — 2026-07-25
 
 First tagged release. **Pre-alpha, unaudited, source only.** It sees and blocks
@@ -40,8 +138,11 @@ proxy on a verified basis — see "Known limitations".
 
 ### Security fixes
 
-Two adversarial review passes, the second auditing the first's diff. Every fix
-below has a regression test.
+Two adversarial review passes, the second auditing the first's diff. Most of the
+fixes below carry a regression test; the ones that live inside the WinDivert
+backend or the GUI do not, because neither is reachable from the unit suite —
+`docs/PRIVACY-SECURITY.md` says which is which rather than implying uniform
+coverage.
 
 - **Kill switch could silently stop working.** Changing the mode while armed
   never re-applied enforcement, leaving a state the trip branch could never fire

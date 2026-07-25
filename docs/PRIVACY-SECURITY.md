@@ -215,12 +215,42 @@ with anything real.
     `pmx_engine_decide()` inline, not through this queue. It only means the
     displayed log is incomplete, and it says so rather than pretending.
 
+12. **"Fail to backup" and redundancy failover are names without mechanisms.**
+    Nothing in the tree promotes a backup proxy. `PMX_LOCKDOWN_FAIL_BACKUP`
+    engages the firewall exactly like `PMX_LOCKDOWN_FAIL_CLOSED` and then reports
+    the state as "Failing over"; a *redundancy* chain resolves to hop 0 without
+    ever asking the checker whether that hop is reachable. **Neither leaks** —
+    both end in a block, which is the safe direction — but a user who picks "fail
+    to backup" expecting continuity gets a kill switch instead. The mode's
+    description in the Lockdown panel now says this outright, and
+    `pmx_chain.h` / `pmx_lockdown.h` carry the same warning at the point of
+    definition. Making it real means feeding `pmx_checker` health into
+    `pmx_engine`'s resolve step, and it must keep failing closed when every
+    alternative is down.
+
+13. **The redirect layer's byte-order assumption cannot be settled by reading.**
+    The WinDivert SOCKET layer fills the NAT table (`addr.Socket.RemoteAddr`,
+    `RemotePort`, used without `ntoh*`), and the NETWORK layer compares against
+    packet-header fields (used with `ntoh*`). Those two are *self*-consistent,
+    which is exactly what makes the question undecidable on paper: "both ends
+    right" and "both ends wrong" look identical in the source. If they are wrong,
+    every `PROXY` verdict registers successfully, logs `redirecting … via`, and
+    then egresses **direct** — a total silent leak that reads as success.
+
+    One elevated wire test settles it. Run with `--log=debug` and watch: if
+    `redirecting` is logged while `n_redirected` stays at 0, the NAT key is
+    byte-swapped. The rewrite path also now logs `sport N matches a mapping for a
+    different destination; not rewriting` whenever a source-port hit fails the
+    destination check, which is the same symptom seen from the other side.
+
 ## VPN configs — a deliberate exception to the plaintext problem
 
-Proxy passwords are stored in the profile in cleartext (issue 1 above). VPN
-configs are **not** treated that way, because they carry far more dangerous
+Proxy passwords live *inside* the profile, which is sealed at rest on Windows and
+still plaintext on any platform without a provider (issue 1 above). VPN configs
+are **not** handled that way at all, because they carry far more dangerous
 material — a WireGuard `PrivateKey` or an OpenVPN inline `<key>` is the whole
-identity of the tunnel.
+identity of the tunnel — and a seal that only covers one platform is not a good
+enough home for it.
 
 So `pmx_vpn` records only that a secret is **present** (`has_private_key`,
 `has_preshared_key`, `has_inline_secrets`) plus non-secret metadata (endpoints,
@@ -285,6 +315,42 @@ proxied traffic is private.
   the socket — they are not echoed into error messages.
 - If you add code that could surface a request/response body in an error, mask
   secret fields first (mirror the discipline used elsewhere in the project).
+
+## Regression-test coverage of the fixes above
+
+The CHANGELOG used to claim every security fix carried a regression test. That was
+not true, and the shape of the gap matters more than the count — so here it is
+plainly.
+
+**Covered by the unit suite** (portable C, no driver, no GUI): the NAT table's
+fail-closed-when-full, closed-but-still-matching, and inactivity-based expiry
+semantics (`test_nat`); the lockdown state machine including mode changes while
+armed, an unrecognized mode, and an `engage()` that fails (`test_chain_failover`);
+`.ovpn` config injection and the no-secret-bytes guarantee (`test_vpn`); the
+sealed-container round-trip, tamper rejection and legacy migration
+(`test_protect`); whole-operation socket deadlines and the relay refusing
+unregistered connections (`test_relay`, `test_relay_chain`); the profile's atomic
+save (`test_profile_json`); child-process capture above 4 KB (`test_proc`).
+
+**Not covered, and not coverable by this suite:**
+
+- Anything inside `backend_windivert.c` — the UDP fail-closed guard, the
+  self-exclusion by PID, and the destination check on the outbound rewrite. All
+  three need a live WinDivert handle and Administrator, so they are verified by
+  reading and will only be *observed* during the wire test in
+  `docs/SETUP-WINDIVERT.md`.
+- Anything in the GUI. The collapsed-input and off-screen-button defects were
+  found by screenshotting the running app and neither the compiler nor CTest can
+  see them; the project's habit of screenshotting after GUI changes is the
+  substitute, and it is not automated.
+- The real firewall, because there isn't one yet (issue 2).
+
+Two cheap wins nobody has taken: ASan/UBSan over the existing 14 suites, and a
+fuzz harness on the six pure parsers that consume bytes from a proxy, a config
+file, or a subprocess (`pmx_socks5_parse_connect_reply`,
+`pmx_http_parse_connect_reply`, `pmx_vpn_parse_ovpn`, `pmx_vpn_parse_wg`,
+`pmx_wg_parse_dump`, `pmx_ovpn_parse_state`). They are I/O-free, so a harness is
+about twenty lines each, and `test_socks` currently has no negative cases at all.
 
 ## Privilege
 

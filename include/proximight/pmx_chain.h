@@ -2,9 +2,16 @@
  * pmx_chain.h — proxy chains.
  *
  * SEQUENTIAL: tunnel through every hop in order (hop0 -> hop1 -> ... -> target).
- * REDUNDANCY: hops are interchangeable; use the first healthy one and fail over
- *             to the next when it dies (this is what the kill-switch's
- *             "fail to backup" policy rides on).
+ *             Fully implemented: each handshake rides inside the tunnel the
+ *             previous hop established (see test_relay_chain).
+ * REDUNDANCY: hops are interchangeable alternatives rather than a path.
+ *
+ * NOT YET IMPLEMENTED for REDUNDANCY: health-based selection and failover.
+ * Resolution takes hop 0 unconditionally and never asks whether it is reachable,
+ * so a redundancy chain currently behaves like a one-hop chain. If that hop is
+ * down the flow fails closed — safe, but not the continuity the name promises.
+ * Making it real means feeding pmx_checker's health into pmx_engine's resolve
+ * step; until then do not describe this as failover in the UI or docs.
  */
 #ifndef PROXIMIGHT_PMX_CHAIN_H
 #define PROXIMIGHT_PMX_CHAIN_H

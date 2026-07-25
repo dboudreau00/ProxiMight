@@ -27,11 +27,14 @@ desktop utility that forces network applications — even ones with no proxy
 support of their own — through the proxies **you** choose, decided by rules you
 write **per profile**.
 
-- **Proxy servers** — HTTP, HTTPS, SOCKS4/4a, SOCKS5 (with auth).
+- **Proxy servers** — HTTP CONNECT, SOCKS4/4a, SOCKS5 (with auth). *HTTPS to the
+  proxy is declared but returns `UNSUPPORTED` — it needs a TLS library.*
 - **Proxification rules** — match by application, target host, and port; act
   `Proxy` / `Direct` / `Block`. Ordered, first-match-wins, with a Default rule.
-- **Proxy chains** — route through several proxies in sequence, or set up a
-  **redundancy chain** that fails over to a backup when a hop dies.
+- **Proxy chains** — route through several proxies in sequence, each handshake
+  riding inside the tunnel the previous one established. A **redundancy chain**
+  is a set of alternatives rather than a path; today it uses the first hop only.
+  *Automatic failover to the next hop when one dies is not implemented yet.*
 - **Proxy checker** — reachability, handshake, latency, ICMP ping, and optional
   egress-IP for every proxy and every hop of a chain.
 - **Network path (MTR)** — traceroute with per-hop loss / best / avg / worst, so
@@ -43,6 +46,9 @@ write **per profile**.
 - **Lockdown (kill-switch)** — a fail-closed firewall posture: if the active
   proxy is unreachable, all other egress is blocked so traffic can't leak
   direct. Policy is per-profile: *fail closed* / *fail to backup* / *fail open*.
+  *Enforcement is still the stub firewall — it logs what it would block. And
+  since backup promotion isn't built, "fail to backup" currently behaves exactly
+  like "fail closed": it blocks rather than switching to another proxy.*
 - **Profiles** — everything above is saved per profile (`.pmxprofile`), and the
   file is **sealed at rest** (DPAPI on Windows) so proxy credentials never sit on
   disk in cleartext. Existing plaintext profiles are upgraded automatically on
@@ -96,8 +102,11 @@ same contract. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 **Already real on Windows:** supply the WinDivert SDK and ProxiMight will show
 you **actual per-application connections** — the driver reports the owning
-process for every connect, and each one is classified by your rules live. It
-observes only; it does not proxy or block yet. Setup:
+process for every connect, and each one is classified by your rules live. A
+`Block` rule genuinely drops the connect (`caps.can_block` is true). What is
+*not* proven is **proxying**: the redirect path is written end to end but has
+never been observed on the wire, so a `Proxy` verdict fails closed by default
+rather than leaking out unproxied. Setup:
 [`docs/SETUP-WINDIVERT.md`](docs/SETUP-WINDIVERT.md).
 
 > **This tool does not add encryption.** A proxy is not a VPN. ProxiMight only

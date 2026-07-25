@@ -1,3 +1,10 @@
+<!--
+  Body text for the GitHub release page (`gh release create --notes-file`), not a
+  doc meant to be read in place. Its links are deliberately relative to the REPO
+  ROOT, which is what a release body resolves against — so they look broken if you
+  open this file inside docs/. Leave them as they are.
+-->
+
 **Pre-alpha. Unaudited. Source only.** A per-application proxifier for Windows —
 route each app's connections through the proxies you choose, by rule.
 

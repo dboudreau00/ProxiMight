@@ -5,7 +5,8 @@
  * dies is a leak. Lockdown enforces a fail-closed posture: only the active
  * proxy endpoint(s) (and loopback) are allowed out; if the proxy path is
  * unhealthy, policy decides whether to block everything, fail over to a backup,
- * or (explicitly, loudly) fail open.
+ * or (explicitly, loudly) fail open. NOTE: the fail-over-to-a-backup path is not
+ * built yet and currently blocks like fail-closed — see PMX_LOCKDOWN_FAIL_BACKUP.
  *
  * The controller is pure state-machine logic with hysteresis; the actual
  * packet-blocking is delegated to a pmx_firewall backend (WFP on Windows, pf on
@@ -21,7 +22,12 @@ PMX_BEGIN_DECLS
 typedef enum pmx_lockdown_mode {
     PMX_LOCKDOWN_OFF = 0,   /* no enforcement                                */
     PMX_LOCKDOWN_FAIL_CLOSED, /* proxy down => block ALL other egress        */
-    PMX_LOCKDOWN_FAIL_BACKUP, /* proxy down => promote a backup; block if none */
+    /* Intended: promote a backup, block if none. ACTUALLY: identical to
+     * FAIL_CLOSED — it engages the firewall and reports PMX_LD_FAILING_OVER, but
+     * nothing anywhere promotes a backup (redundancy chains don't select on
+     * health either; see pmx_chain.h). Safe, since it blocks rather than leaking,
+     * but it does not yet deliver continuity. */
+    PMX_LOCKDOWN_FAIL_BACKUP,
     PMX_LOCKDOWN_FAIL_OPEN,   /* proxy down => allow direct (leaky; explicit)  */
     PMX_LOCKDOWN_MODE__COUNT
 } pmx_lockdown_mode;
@@ -81,7 +87,9 @@ typedef enum pmx_lockdown_state {
     PMX_LD_INACTIVE = 0,     /* lockdown off or not started            */
     PMX_LD_ARMED_HEALTHY,    /* watching; proxy path healthy           */
     PMX_LD_TRIPPED_BLOCKING, /* proxy down; egress blocked (fail-closed) */
-    PMX_LD_FAILING_OVER,     /* proxy down; trying a backup            */
+    /* Reached only by FAIL_BACKUP. Egress IS blocked, exactly as in
+     * TRIPPED_BLOCKING; no backup is actually being tried. */
+    PMX_LD_FAILING_OVER,
     PMX_LD_FAILED_OPEN,      /* proxy down; allowing direct (explicit) */
     PMX_LD_STATE__COUNT
 } pmx_lockdown_state;

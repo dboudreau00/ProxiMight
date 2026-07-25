@@ -32,6 +32,11 @@ Use **GitHub's private vulnerability reporting** (Security → Report a
 vulnerability) on this repository. Please do not open a public issue for a leak
 path until it is fixed.
 
+> If that tab is not there, private reporting has not been switched on yet
+> (Settings → Security → Private vulnerability reporting) — say so in an issue
+> **without** the details and it will be enabled. Do not post a leak path
+> publicly just because the private channel is missing.
+
 Useful report contents, roughly in order of value:
 
 1. A concrete trigger — the config, rule, or sequence that reproduces it.

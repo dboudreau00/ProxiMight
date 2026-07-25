@@ -45,10 +45,17 @@ runs, and is exercised by the app or a test.
 
 ## 🔶 Not yet real (the honest gaps)
 
-- **No actual traffic redirection.** With the WinDivert SDK you can now *see*
-  real per-app connections, but nothing is proxied or blocked yet — the handle
-  runs in sniff mode. `caps.real == false` and the UI still says so.
+- **No *proven* traffic redirection.** With the WinDivert SDK you can see real
+  per-app connections and **blocking genuinely works** (Phase 1b took the handle
+  out of sniff mode; `caps.can_block` is true). Proxying is the unproven part:
+  the rewrite is written end to end but no packet has been observed on the wire,
+  so `caps.real == false` and the UI still says so.
 - **No real firewall enforcement.** Lockdown logs what it *would* block.
+- **No automatic failover.** A *redundancy* chain resolves to its first hop
+  without consulting health, and lockdown's *fail to backup* mode promotes
+  nothing — it engages the firewall exactly like *fail closed*. Both are safe
+  (they block rather than leak) but neither delivers the continuity the names
+  suggest. Wiring the checker's health into resolution is the missing piece.
 - **HTTPS proxy** (CONNECT over TLS to the proxy) returns `UNSUPPORTED` — needs
   a TLS library.
 - **Credentials at rest**: the profile is now **sealed** (DPAPI on Windows) so
