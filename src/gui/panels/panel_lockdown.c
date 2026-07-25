@@ -20,9 +20,14 @@ static const char *mode_help(pmx_lockdown_mode m) {
                "may leave the machine; if the proxy is unreachable, everything "
                "else is blocked so nothing leaks direct.";
     case PMX_LOCKDOWN_FAIL_BACKUP:
-        return "Like fail-closed, but when the primary proxy dies it promotes a "
-               "backup (use a redundancy chain). Egress stays restricted to the "
-               "allowlist during failover.";
+        /* Says what it DOES, not what the name suggests. Promoting a backup is
+         * not implemented (see pmx_lockdown.h), and a mode that claims a
+         * continuity it cannot deliver is exactly the kind of false protection
+         * this project treats as a defect. */
+        return "Intended to promote a backup proxy when the primary dies — NOT "
+               "IMPLEMENTED yet, so this currently behaves exactly like fail "
+               "closed: egress is blocked. Safe, but it will not keep you "
+               "connected. Pick fail closed unless you want the state label.";
     case PMX_LOCKDOWN_FAIL_OPEN:
         return "Explicitly leaky: if the proxy drops, traffic is allowed to go "
                "out directly. Convenient, not private. Use with intent.";
@@ -110,6 +115,15 @@ void panel_lockdown(gui_app *app) {
         gui_vspace(10 * s);
 
         if (igBeginTable("##ldnums", 3, 0, v2(0, 0), 0)) {
+            /* Declare the columns as STRETCH. Cards are auto-resizing children,
+             * which makes a table's default sizing FixedFit — and our inputs ask
+             * for width -1 ("fill the column"), which in a fit-to-content column
+             * has nothing to resolve against. The result was unreadable: this row
+             * rendered "Failures to trip" with a zero-width box and clipped the
+             * health interval mid-digit. Same fix as ##hostport in panel_proxies. */
+            igTableSetupColumn("i", ImGuiTableColumnFlags_WidthStretch, 1.0f, 0);
+            igTableSetupColumn("f", ImGuiTableColumnFlags_WidthStretch, 1.0f, 0);
+            igTableSetupColumn("s", ImGuiTableColumnFlags_WidthStretch, 1.0f, 0);
             igTableNextRow(0, 0);
             igTableSetColumnIndex(0);
             gui_field_label("Health interval (ms)");

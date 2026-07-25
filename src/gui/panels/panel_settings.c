@@ -71,6 +71,10 @@ void panel_settings(gui_app *app) {
         gui_vspace(6 * s);
         bool changed = false;
         if (igBeginTable("##ckt", 2, 0, v2(0, 0), 0)) {
+            /* Stretch columns, host wider than port — see the note on ##ldnums in
+             * panel_lockdown.c for why an undeclared column collapses the input. */
+            igTableSetupColumn("h", ImGuiTableColumnFlags_WidthStretch, 0.7f, 0);
+            igTableSetupColumn("p", ImGuiTableColumnFlags_WidthStretch, 0.3f, 0);
             igTableNextRow(0, 0);
             igTableSetColumnIndex(0);
             gui_field_label("Probe host");
