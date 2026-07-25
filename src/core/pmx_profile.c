@@ -70,7 +70,17 @@ pmx_status pmx_profile_copy(pmx_profile *dst, const pmx_profile *src) {
         return PMX_OK;
     }
 
-#define PMX_COPY_ARRAY(field, count_field, cap_field, type)                     \
+    /* Reserve capacity for EVERY array before copying ANY of them.
+     *
+     * This is deliberately two passes. Growing-and-copying one array at a time
+     * meant a realloc failure partway through left `dst` holding some arrays
+     * from the new generation and some from the old. The engine publishes this
+     * copy as the snapshot that backend threads resolve verdicts against, so a
+     * half-updated copy would enforce a mixture of two profiles — e.g. a rule
+     * the user just disabled still proxying, or pointing at a proxy that no
+     * longer exists. Reserving first makes the operation all-or-nothing: on
+     * failure `dst` is untouched and the previous consistent snapshot stands. */
+#define PMX_RESERVE_ARRAY(field, count_field, cap_field, type)                  \
     do {                                                                        \
         if (src->count_field > dst->cap_field) {                                \
             size_t nc = dst->cap_field ? dst->cap_field : 8u;                   \
@@ -84,17 +94,27 @@ pmx_status pmx_profile_copy(pmx_profile *dst, const pmx_profile *src) {
             dst->field = np;                                                    \
             dst->cap_field = nc;                                                \
         }                                                                       \
+    } while (0)
+
+#define PMX_ASSIGN_ARRAY(field, count_field, type)                              \
+    do {                                                                        \
         if (src->count_field > 0) {                                             \
             memcpy(dst->field, src->field, src->count_field * sizeof(type));    \
         }                                                                       \
         dst->count_field = src->count_field;                                    \
     } while (0)
 
-    PMX_COPY_ARRAY(proxies, proxy_count, proxy_cap, pmx_proxy);
-    PMX_COPY_ARRAY(rules, rule_count, rule_cap, pmx_rule);
-    PMX_COPY_ARRAY(chains, chain_count, chain_cap, pmx_chain);
-    PMX_COPY_ARRAY(vpns, vpn_count, vpn_cap, pmx_vpn);
-#undef PMX_COPY_ARRAY
+    PMX_RESERVE_ARRAY(proxies, proxy_count, proxy_cap, pmx_proxy);
+    PMX_RESERVE_ARRAY(rules, rule_count, rule_cap, pmx_rule);
+    PMX_RESERVE_ARRAY(chains, chain_count, chain_cap, pmx_chain);
+    PMX_RESERVE_ARRAY(vpns, vpn_count, vpn_cap, pmx_vpn);
+
+    PMX_ASSIGN_ARRAY(proxies, proxy_count, pmx_proxy);
+    PMX_ASSIGN_ARRAY(rules, rule_count, pmx_rule);
+    PMX_ASSIGN_ARRAY(chains, chain_count, pmx_chain);
+    PMX_ASSIGN_ARRAY(vpns, vpn_count, pmx_vpn);
+#undef PMX_RESERVE_ARRAY
+#undef PMX_ASSIGN_ARRAY
 
     pmx_strlcpy(dst->label, src->label, sizeof(dst->label));
     pmx_strlcpy(dst->path, src->path, sizeof(dst->path));

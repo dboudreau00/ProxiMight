@@ -115,15 +115,13 @@ with anything real.
    `"timeout_ms": -1` became `(DWORD)0xFFFFFFFF` ≈ 49 days inside `IcmpSendEcho`,
    on a thread that shutdown then joins forever).
 
-   **Still open, tracked here rather than hidden:**
-   - `pmx_tcp_connect` applies its timeout **per resolved address**, so a name
-     with N blackholed A/AAAA records takes N × timeout despite the header
-     promising a total. It multiplies any checker stall.
-   - `pmx_checker_destroy` **drains** the queued jobs instead of discarding them:
-     queueing many checks against unreachable hosts and then quitting blocks the
-     GUI thread until the backlog finishes. There is no per-job cancel flag.
-   Neither is a data leak; both are availability/robustness. Fixing them well
-   means giving jobs a cancel flag and a real deadline, which is a follow-up.
+   Both follow-ups are now fixed too: `pmx_tcp_connect` spends its timeout as a
+   **total budget across every resolved address** (a name with a dozen blackholed
+   A/AAAA records used to take N × timeout), and `pmx_checker_destroy`
+   **abandons** queued jobs instead of draining them (queueing checks against
+   unreachable hosts and then quitting used to freeze the GUI thread for the
+   whole backlog). An in-flight check still has to finish, but it is now bounded
+   by a real deadline rather than by the size of the queue.
 
 7. **Host-NAME rules do not match on the WinDivert backend — they silently never
    fire.** ⚠️ This one is unfixed and matters. `wd_pump` fills `dst_host` from
@@ -169,6 +167,34 @@ with anything real.
    shadows every Proxy/Block rule under it. `pmx_profile_validate` reports such
    specs, but nothing forces the user to fix one. The clean fix is to refuse to
    store an invalid spec, or to skip-and-loudly-log such a rule in the engine.
+
+9. **OpenVPN's management socket has no password. ⚠️ Unfixed, deliberately.**
+   ProxiMight starts `openvpn.exe --management 127.0.0.1 <port>` so it can ask
+   whether the tunnel actually came up rather than assuming it did. With no
+   `pwfile` argument that interface is **fully privileged for anyone who can open
+   a TCP connection to it**, and the port is deterministic (25340 + slot). Any
+   unprivileged local process can connect and issue `state` (read your tunnel's
+   assigned IP and remote) or `signal SIGTERM` (**tear the tunnel down**). For a
+   tool whose whole promise is that traffic stays inside the tunnel, a local
+   unauthenticated kill is a real weakness.
+
+   **Why it is still here:** the fix (generate a random secret, write it to a
+   pwfile, pass it to `--management`, send it as the first line on connect, and
+   delete it on teardown) changes the command line on the *one path that is known
+   to work* — and it cannot be verified without standing up a real VPN server.
+   Shipping an unverified change that could stop tunnels from starting at all was
+   judged worse than the exposure. **If you can test against a real endpoint,
+   this is the highest-value thing to fix next.** Mitigation meanwhile: the
+   exposure requires code already running as your user on your machine.
+
+10. **The connection log can drop rows under extreme load.** The engine's flow
+    inbox is now capped (4096) instead of unbounded — a connect storm while the
+    frame loop is stalled (dragging the window puts Win32 in a modal loop) could
+    otherwise grow it without limit, ~92 MB for one full-range port scan. Dropped
+    flows are counted in `pmx_engine_status.flows_dropped`. **This never changes
+    a verdict**: a backend that must gate a connection calls
+    `pmx_engine_decide()` inline, not through this queue. It only means the
+    displayed log is incomplete, and it says so rather than pretending.
 
 ## VPN configs — a deliberate exception to the plaintext problem
 

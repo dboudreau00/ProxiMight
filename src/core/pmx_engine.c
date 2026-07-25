@@ -7,6 +7,9 @@
 #include <string.h>
 
 #define PMX_EVENT_RING 512
+/* Cap on unpumped flows. Generous for a normal frame (the pump drains fully
+ * every frame) but bounded if the frame loop stalls. */
+#define PMX_INBOX_MAX 4096
 
 typedef struct flow_node {
     pmx_flow flow;
@@ -33,6 +36,8 @@ struct pmx_engine {
 
     pmx_mutex *inbox_mutex;
     flow_node *flow_head, *flow_tail;
+    size_t inbox_len;       /* bounded by PMX_INBOX_MAX */
+    uint64_t inbox_dropped; /* flows dropped because the inbox was full */
 
     pmx_conn_event events[PMX_EVENT_RING];
     size_t event_head;
@@ -62,16 +67,32 @@ static void engine_refresh_snapshot(pmx_engine *e);
  * that may fail (WinDivert needs Administrator) would hide it exactly when the
  * user is switching to the backend that has the limitation. */
 static void audit_host_name_rules(pmx_engine *e) {
-    if (e == NULL || e->backend == NULL || e->backend->caps.host_names) {
+    if (e == NULL) {
         return;
     }
+    bool names = (e->backend == NULL) || e->backend->caps.host_names;
+    const char *bname = (e->backend != NULL) ? e->backend->name : "?";
     for (size_t i = 0; i < e->profile.rule_count; i++) {
         const pmx_rule *r = &e->profile.rules[i];
-        if (r->enabled && pmx_host_pattern_needs_names(r->host_pattern)) {
+        if (!r->enabled) {
+            continue;
+        }
+        if (!names && pmx_host_pattern_needs_names(r->host_pattern)) {
             PMX_LOGW("Rule '%s' matches on a host NAME, but backend '%s' only "
                      "reports numeric addresses — this rule will NEVER match. "
                      "Use IP patterns (e.g. 10.*) until name capture lands.",
-                     r->name, e->backend->name);
+                     r->name, bname);
+        }
+        /* An unparseable port spec is matched leniently rather than rejected, so
+         * it can silently under-match (a Block rule that misses) or over-match
+         * (a Direct rule that shadows everything below it). The editor only
+         * warns while you are looking at that rule; say it once, loudly, for the
+         * whole profile. */
+        if (pmx_port_spec_validate(r->port_spec) != PMX_OK) {
+            PMX_LOGW("Rule '%s' has an invalid port spec (\"%s\") — it will be "
+                     "matched loosely and may catch more or fewer ports than you "
+                     "expect. Fix it to e.g. 80,443,8000-8080.",
+                     r->name, r->port_spec);
         }
     }
 }
@@ -80,6 +101,23 @@ static void audit_host_name_rules(pmx_engine *e) {
 
 static void engine_on_flow(void *user, const pmx_flow *flow) {
     pmx_engine *e = (pmx_engine *)user;
+
+    /* Bounded, like the event ring next door. The backend thread enqueues one
+     * node per intercepted connect; the pump drains them once per GUI FRAME. If
+     * the frame loop stalls — dragging the window puts Win32 in a modal
+     * move/size loop, so glfwPollEvents does not return — a connect storm
+     * (a port scan, a reconnect loop) grew this list without limit: ~1.4 KB per
+     * node, ~92 MB for a single full-range scan. Dropping the newest flow costs
+     * a log row; it never changes a verdict, because backends that must gate a
+     * connection use pmx_engine_decide() inline rather than this queue. */
+    pmx_mutex_lock(e->inbox_mutex);
+    if (e->inbox_len >= PMX_INBOX_MAX) {
+        e->inbox_dropped++;
+        pmx_mutex_unlock(e->inbox_mutex);
+        return;
+    }
+    pmx_mutex_unlock(e->inbox_mutex);
+
     flow_node *n = (flow_node *)calloc(1, sizeof(*n));
     if (n == NULL) {
         return;
@@ -92,6 +130,7 @@ static void engine_on_flow(void *user, const pmx_flow *flow) {
         e->flow_head = n;
     }
     e->flow_tail = n;
+    e->inbox_len++;
     pmx_mutex_unlock(e->inbox_mutex);
 }
 
@@ -102,6 +141,9 @@ static flow_node *inbox_pop(pmx_engine *e) {
         e->flow_head = n->next;
         if (e->flow_head == NULL) {
             e->flow_tail = NULL;
+        }
+        if (e->inbox_len > 0) {
+            e->inbox_len--;
         }
     }
     pmx_mutex_unlock(e->inbox_mutex);
@@ -321,8 +363,18 @@ static void engine_refresh_snapshot(pmx_engine *e) {
         return;
     }
     pmx_mutex_lock(e->snap_mutex);
-    pmx_profile_copy(&e->snap, &e->profile);
+    /* pmx_profile_copy copies proxies -> rules -> chains -> vpns and bails on
+     * the first failed realloc, so ignoring the status could publish a snapshot
+     * whose arrays come from two different generations (new proxies, old rules)
+     * and enforce that mixture until a later pump succeeded. Keeping the
+     * previous CONSISTENT snapshot is the safe failure. */
+    pmx_status cst = pmx_profile_copy(&e->snap, &e->profile);
     pmx_mutex_unlock(e->snap_mutex);
+    if (cst != PMX_OK) {
+        PMX_LOGE("Could not publish a rule snapshot (%s); still enforcing the "
+                 "previous one. Edits will not take effect until this clears.",
+                 pmx_status_str(cst));
+    }
 }
 
 void pmx_engine_decide(pmx_engine *e, const pmx_flow *flow, pmx_decision *out) {
@@ -590,6 +642,9 @@ void pmx_engine_get_status(pmx_engine *e, pmx_engine_status *out) {
         return;
     }
     e->status.lockdown_state = pmx_lockdown_get_state(e->lockdown);
+    pmx_mutex_lock(e->inbox_mutex);
+    e->status.flows_dropped = e->inbox_dropped;
+    pmx_mutex_unlock(e->inbox_mutex);
     *out = e->status;
 }
 

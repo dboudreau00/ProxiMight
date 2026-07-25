@@ -191,7 +191,14 @@ static void checker_worker(void *arg) {
         while (chk->running && chk->job_head == NULL) {
             pmx_cond_wait(chk->cond, chk->mutex);
         }
-        if (!chk->running && chk->job_head == NULL) {
+        /* Shutting down: ABANDON whatever is still queued rather than draining
+         * it. The exit test used to be (!running && job_head == NULL), so
+         * clearing `running` only stopped the worker waiting for MORE work — it
+         * still ran the entire backlog first, while pmx_checker_destroy blocked
+         * on the join. Queue eight checks against blackholed hosts, then close
+         * the window, and the GUI thread froze for the whole backlog (~6.5 s
+         * each) with no cancel. destroy() frees the abandoned jobs. */
+        if (!chk->running) {
             pmx_mutex_unlock(chk->mutex);
             break;
         }

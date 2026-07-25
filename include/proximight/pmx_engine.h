@@ -47,6 +47,11 @@ typedef struct pmx_engine_status {
     uint64_t flows_proxied;
     uint64_t flows_direct;
     uint64_t flows_blocked;
+    /* Flows the backend reported but the engine had to drop because the inbox
+     * was full (the frame loop stalled). Display-only: a dropped flow never
+     * changes a verdict, since gating backends decide inline via
+     * pmx_engine_decide(). Non-zero means the connection LOG is incomplete. */
+    uint64_t flows_dropped;
 } pmx_engine_status;
 
 typedef struct pmx_engine pmx_engine;

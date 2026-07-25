@@ -138,7 +138,24 @@ pmx_status pmx_tcp_connect_from(const char *host, pmx_port port,
     }
 
     pmx_status result = PMX_ERR_NET;
+    /* `timeout_ms` is a TOTAL budget across every resolved address, as the
+     * header promises — not per candidate. A name behind a round-robin pool can
+     * return a dozen A/AAAA records; spending the full timeout on each turned a
+     * nominal 5 s connect into a minute, which is what made checker stalls (and
+     * the shutdown freeze) so long. */
+    uint64_t connect_start = pmx_now_ms();
     for (struct addrinfo *ai = res; ai != NULL; ai = ai->ai_next) {
+        int remaining = timeout_ms;
+        if (timeout_ms > 0) {
+            uint64_t elapsed = pmx_now_ms() - connect_start;
+            if (elapsed >= (uint64_t)timeout_ms) {
+                if (result == PMX_ERR_NET) {
+                    result = PMX_ERR_TIMEOUT;
+                }
+                break;
+            }
+            remaining = (int)((uint64_t)timeout_ms - elapsed);
+        }
         pmx_socket s =
             (pmx_socket)socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (s == PMX_INVALID_SOCKET) {
@@ -168,7 +185,7 @@ pmx_status pmx_tcp_connect_from(const char *host, pmx_port port,
         }
         int err = pmx_last_err();
         if (err == PMX_EINPROGRESS || err == PMX_EWOULDBLOCK) {
-            pmx_status w = wait_ready(s, true, timeout_ms);
+            pmx_status w = wait_ready(s, true, remaining);
             if (w == PMX_OK) {
                 int soerr = 0;
                 pmx_socklen len = sizeof(soerr);
