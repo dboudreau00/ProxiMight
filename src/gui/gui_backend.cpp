@@ -14,6 +14,26 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <commdlg.h> /* GetOpenFileNameA — windows.h omits it under LEAN_AND_MEAN */
+#include <dwmapi.h>  /* DwmSetWindowAttribute — title-bar tinting */
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h> /* glfwGetWin32Window */
+
+/* Present since the Windows 11 SDK; spelled out so an older SDK still builds.
+ * DWMWA_USE_IMMERSIVE_DARK_MODE was 19 on Windows 10 builds 18985-19040 and 20
+ * from 19041 on — we only send 20, so on those few pre-19041 builds the caption
+ * simply stays light instead of us poking an unrelated attribute. */
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+#endif
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+#ifndef DWMWA_CAPTION_COLOR
+#define DWMWA_CAPTION_COLOR 35
+#endif
+#ifndef DWMWA_TEXT_COLOR
+#define DWMWA_TEXT_COLOR 36
+#endif
 #endif
 
 #include <cstdio>
@@ -151,6 +171,71 @@ void guix_set_window_title(const char *title) {
     if (g_window && title) {
         glfwSetWindowTitle(g_window, title);
     }
+}
+
+void guix_set_window_icon(const guix_icon_image *images, int count) {
+    if (g_window == nullptr || images == nullptr || count <= 0) {
+        return;
+    }
+#if defined(__APPLE__)
+    // GLFW reports GLFW_FEATURE_UNAVAILABLE here (the icon comes from the app
+    // bundle), which would just spam glfw_error_cb. Skip it instead.
+    (void)images;
+    (void)count;
+#else
+    enum { MAX_IMAGES = 8 };
+    GLFWimage imgs[MAX_IMAGES];
+    int n = 0;
+    for (int i = 0; i < count && n < MAX_IMAGES; i++) {
+        if (images[i].rgba == nullptr || images[i].size <= 0) {
+            continue;
+        }
+        imgs[n].width = images[i].size;
+        imgs[n].height = images[i].size;
+        // GLFW's GLFWimage::pixels is non-const but the data is only read and
+        // copied before glfwSetWindowIcon returns, so dropping const is safe.
+        imgs[n].pixels = const_cast<unsigned char *>(images[i].rgba);
+        n++;
+    }
+    if (n > 0) {
+        glfwSetWindowIcon(g_window, n, imgs);
+    }
+#endif
+}
+
+void guix_set_titlebar_theme(bool dark, unsigned caption, unsigned text,
+                             unsigned border) {
+#if defined(_WIN32)
+    if (g_window == nullptr) {
+        return;
+    }
+    HWND hwnd = glfwGetWin32Window(g_window);
+    if (hwnd == nullptr) {
+        return;
+    }
+    // Windows 10 1809+: flips the caption's own text and min/max/close glyphs
+    // to their light-on-dark rendering.
+    BOOL immersive_dark = dark ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &immersive_dark,
+                          sizeof(immersive_dark));
+
+    // Windows 11 22000+: the exact colors, so the caption blends into the app
+    // body rather than merely being "a dark title bar". guix_rgba packs
+    // 0xAABBGGRR and COLORREF is 0x00BBGGRR, so masking the alpha off converts
+    // it. Results are ignored deliberately: on Windows 10 these three return
+    // E_INVALIDARG and the immersive-dark call above is the fallback.
+    COLORREF cap = (COLORREF)(caption & 0x00FFFFFFu);
+    COLORREF txt = (COLORREF)(text & 0x00FFFFFFu);
+    COLORREF bdr = (COLORREF)(border & 0x00FFFFFFu);
+    DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &cap, sizeof(cap));
+    DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &txt, sizeof(txt));
+    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &bdr, sizeof(bdr));
+#else
+    (void)dark;
+    (void)caption;
+    (void)text;
+    (void)border;
+#endif
 }
 
 void guix_begin_frame(void) {

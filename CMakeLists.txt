@@ -19,6 +19,13 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Debug CACHE STRING "" FORCE)
 endif()
 
+# The app carries a Win32 ICON resource (src/gui/proximight.rc) so the .exe shows
+# the chain-link mark in Explorer. RC isn't in project(LANGUAGES) above because
+# it only exists on Windows.
+if(WIN32)
+    enable_language(RC)
+endif()
+
 # One place for the runnable binary + its shared assets.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 

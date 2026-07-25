@@ -7,6 +7,7 @@
 #include "proximight/pmx.h"
 #include "gui_app.h"
 #include "gui_backend.h"
+#include "gui_icons.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +45,38 @@ static void ensure_app_dir(char *out, size_t n) {
     make_dir(appdir);
     make_dir(logdir);
     pmx_strlcpy(out, appdir, n);
+}
+
+/* Give the window the interlocked chain-link brand mark, rasterized at the sizes
+ * Windows actually asks for (title bar 16, Alt-Tab 32, large taskbar 48/64). The
+ * pixels come from the same geometry the sidebar paints, so there is no separate
+ * image asset to drift out of sync. The .exe's own Explorer icon is a different
+ * mechanism — that comes from the ICON resource in proximight.rc. */
+static void set_window_icon(void) {
+    static const int sizes[] = {16, 24, 32, 48, 64};
+    const int count = (int)(sizeof(sizes) / sizeof(sizes[0]));
+    unsigned char *pixels[5] = {0};
+    guix_icon_image images[5];
+    int n = 0;
+
+    for (int i = 0; i < count; i++) {
+        size_t bytes = (size_t)sizes[i] * (size_t)sizes[i] * 4u;
+        unsigned char *buf = (unsigned char *)malloc(bytes);
+        if (buf == NULL) {
+            break; /* whatever we already built is still usable */
+        }
+        gui_icon_chain_rgba(sizes[i], buf);
+        pixels[n] = buf;
+        images[n].size = sizes[i];
+        images[n].rgba = buf;
+        n++;
+    }
+    if (n > 0) {
+        guix_set_window_icon(images, n); /* copies the pixels */
+    }
+    for (int i = 0; i < n; i++) {
+        free(pixels[i]);
+    }
 }
 
 /* Map a --log=<level> argument to a level; -1 if unknown. */
@@ -121,6 +154,7 @@ int main(int argc, char **argv) {
         pmx_log_shutdown();
         return 1;
     }
+    set_window_icon();
 
     gui_app *app = gui_app_create(engine);
     if (app == NULL) {

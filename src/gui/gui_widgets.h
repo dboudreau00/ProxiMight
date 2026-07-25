@@ -24,6 +24,11 @@ const struct gui_theme *gui_widgets_theme(void);
 bool gui_button(const char *id, gui_icon_id icon, bool has_icon,
                 const char *label, gui_btn_kind kind, float min_width);
 
+/* Exactly the width gui_button() will occupy for this label, so a caller can
+ * right-align one without guessing. Shares gui_button's metrics, so the two
+ * cannot disagree. Only valid while a frame is in progress (it measures text). */
+float gui_button_width(const char *label, bool has_icon, float min_width);
+
 /* Convenience wrappers. */
 bool gui_primary_button(const char *label, gui_icon_id icon);
 bool gui_secondary_button(const char *label, gui_icon_id icon);

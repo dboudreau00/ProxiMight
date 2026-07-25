@@ -3,6 +3,8 @@
 #include "gui_imgui.h"
 
 #include <math.h>
+#include <stddef.h>
+#include <string.h>
 
 #ifndef PMX_PI
 #define PMX_PI 3.14159265358979323846f
@@ -168,4 +170,122 @@ void gui_icon_inline(gui_icon_id id, float size, unsigned col) {
     guix_cursor_screen(&x, &y);
     gui_icon(id, x, y, size, col);
     igDummy(v2(size, size));
+}
+
+/* --------------------------------------------------------------------------
+ *  Offline rasterizer for the window / taskbar icon.
+ *
+ *  Same construction as guix_draw_chain_mark(): two stadium-shaped links, each
+ *  22x34 units and offset 11 units from the centre, stroked at 3.2 units, with
+ *  the right link drawn behind the left and then re-stroked across the lower
+ *  overlap so the two read as interlocked. Here it is evaluated per pixel from
+ *  a signed distance field instead of through ImDrawList, because an icon is a
+ *  bitmap and there is no draw list at start-up.
+ * ------------------------------------------------------------------------- */
+
+/* Signed distance to a rounded box centred on the origin: half-extents
+ * (hx, hy), corner radius r. Negative inside, zero on the outline. With
+ * r == hx the box is a stadium, which is exactly one chain link. */
+static float sd_round_box(float px, float py, float hx, float hy, float r) {
+    float qx = fabsf(px) - hx + r;
+    float qy = fabsf(py) - hy + r;
+    float mx = qx > 0.0f ? qx : 0.0f;
+    float my = qy > 0.0f ? qy : 0.0f;
+    float longest = qx > qy ? qx : qy;
+    float inside = longest < 0.0f ? longest : 0.0f;
+    return sqrtf(mx * mx + my * my) + inside - r;
+}
+
+void gui_icon_chain_rgba(int size, unsigned char *out) {
+    if (size <= 0 || out == NULL) {
+        return;
+    }
+    memset(out, 0, (size_t)size * (size_t)size * 4u);
+
+    const float fs = (float)size;
+    const float pad = fs * 0.07f;
+    /* Floor the stroke so the mark still reads at 16 px, where a straight
+     * 3.2-unit scale would land under one pixel. */
+    float th = fs * 0.085f;
+    if (th < 1.3f) {
+        th = 1.3f;
+    }
+    /* 44 units = the mark's full path width (2 * offset + link width). */
+    const float k = (fs - 2.0f * pad - th) / 44.0f;
+    const float hw = 11.0f * k; /* half link width  */
+    const float hh = 17.0f * k; /* half link height */
+    const float ov = 11.0f * k; /* each link's offset from centre */
+    const float half_th = th * 0.5f;
+    const float cx = fs * 0.5f;
+    const float cy = fs * 0.5f;
+    /* Where the right link crosses back over the left one. Mirrors the clip
+     * rect in guix_draw_chain_mark (cy + full_height * 0.10). */
+    const float band_y0 = cy + hh * 0.20f;
+
+    /* Two accent tones, so which link is in front stays readable at 16 px.
+     * Front/left #5B9BFF, back/right #2F6FE0 — the theme accent and its dim
+     * variant. Spelled in decimal: 0x5Bf would lex as the literal 0x5BF. */
+    const float a_r = 91.0f / 255.0f, a_g = 155.0f / 255.0f, a_b = 1.0f;
+    const float b_r = 47.0f / 255.0f, b_g = 111.0f / 255.0f, b_b = 224.0f / 255.0f;
+
+    enum { SS = 4 }; /* 4x4 supersampling — the only antialiasing here */
+    const float inv_samples = 1.0f / (float)(SS * SS);
+
+    for (int py = 0; py < size; py++) {
+        for (int px = 0; px < size; px++) {
+            float cov_a = 0.0f, cov_b = 0.0f, cov_band = 0.0f;
+            for (int sy = 0; sy < SS; sy++) {
+                for (int sx = 0; sx < SS; sx++) {
+                    float x = (float)px + ((float)sx + 0.5f) / (float)SS;
+                    float y = (float)py + ((float)sy + 0.5f) / (float)SS;
+                    /* Ring = the outline of the stadium, half_th either side. */
+                    if (fabsf(sd_round_box(x - (cx - ov), y - cy, hw, hh, hw)) <
+                        half_th) {
+                        cov_a += 1.0f;
+                    }
+                    if (fabsf(sd_round_box(x - (cx + ov), y - cy, hw, hh, hw)) <
+                        half_th) {
+                        cov_b += 1.0f;
+                        if (y >= band_y0) {
+                            cov_band += 1.0f;
+                        }
+                    }
+                }
+            }
+            if (cov_a <= 0.0f && cov_b <= 0.0f) {
+                continue; /* leave it transparent */
+            }
+            cov_a *= inv_samples;
+            cov_b *= inv_samples;
+            cov_band *= inv_samples;
+
+            /* "over" compositing, premultiplied: right link, then left link on
+             * top, then the right link's lower band back over it. */
+            float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
+#define PMX_OVER(sr, sg, sb, sa)                                               \
+    do {                                                                       \
+        float _a = (sa);                                                       \
+        pr = (sr) * _a + pr * (1.0f - _a);                                      \
+        pg = (sg) * _a + pg * (1.0f - _a);                                      \
+        pb = (sb) * _a + pb * (1.0f - _a);                                      \
+        pa = _a + pa * (1.0f - _a);                                             \
+    } while (0)
+            PMX_OVER(b_r, b_g, b_b, cov_b);
+            PMX_OVER(a_r, a_g, a_b, cov_a);
+            PMX_OVER(b_r, b_g, b_b, cov_band);
+#undef PMX_OVER
+
+            if (pa <= 0.0f) {
+                continue;
+            }
+            /* GLFW and the ICO format both want straight (un-premultiplied)
+             * alpha, so divide the colour back out. */
+            unsigned char *p =
+                out + ((size_t)py * (size_t)size + (size_t)px) * 4u;
+            p[0] = (unsigned char)(pr / pa * 255.0f + 0.5f);
+            p[1] = (unsigned char)(pg / pa * 255.0f + 0.5f);
+            p[2] = (unsigned char)(pb / pa * 255.0f + 0.5f);
+            p[3] = (unsigned char)(pa * 255.0f + 0.5f);
+        }
+    }
 }

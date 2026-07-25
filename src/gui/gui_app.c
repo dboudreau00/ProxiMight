@@ -122,6 +122,15 @@ void gui_app_apply_theme(gui_app *app) {
     }
     gui_theme_apply(&app->theme);
     gui_widgets_use_theme(&app->theme);
+
+    /* The OS draws its own title bar, so it has to be told about the theme too —
+     * otherwise a light caption sits directly on top of the dark UI. Tint it to
+     * the app background rather than plain black so the caption and the window
+     * body read as one surface. Both callers of this function (start-up and the
+     * Settings toggle) therefore switch the caption as well. */
+    const gui_theme *t = &app->theme;
+    guix_set_titlebar_theme(t->dark, gui_theme_u32(t->bg), gui_theme_u32(t->text),
+                            gui_theme_u32(t->border));
 }
 
 void gui_app_bg(gui_app *app, float *r, float *g, float *b) {
@@ -329,17 +338,34 @@ static void build_topbar(gui_app *app) {
     const gui_theme *t = &app->theme;
     const float s = guix_dpi_scale();
 
+    /* The row's full width, measured before anything is on this line. Used for
+     * the separator underneath — NOT for right-aligning the button (see below). */
+    float availw = 0, availh = 0;
+    guix_content_avail(&availw, &availh);
+
     guix_push_heading_font();
     igTextUnformatted(kNavLabels[app->nav], NULL);
     guix_pop_font();
 
-    /* Right-aligned actions. */
-    float availw = 0, availh = 0;
-    guix_content_avail(&availw, &availh);
-    float btnw = 130.0f * s;
-    igSameLine(0, 0);
-    igDummy(v2(availw - btnw - 8.0f * s, 1));
-    igSameLine(0, 8.0f * s);
+    /* Right-aligned actions.
+     *
+     * guix_content_avail() is measured from the CURRENT cursor, so it has to be
+     * re-read after igSameLine() has put the cursor back beside the heading.
+     * This used to pad by the pre-heading width, which overshot the right edge by
+     * exactly the heading's own width and pushed "Save profile" off screen — the
+     * wider the panel name, the more of the button disappeared. The width also
+     * has to come from gui_button_width() rather than a guessed constant,
+     * because the button sizes itself to its label and font. */
+    const float gap = 8.0f * s;
+    igSameLine(0, gap);
+    float restw = 0, resth = 0;
+    guix_content_avail(&restw, &resth);
+    const float btnw = gui_button_width("Save profile", true, 0.0f);
+    const float pad = restw - btnw;
+    if (pad > 0.0f) {
+        igDummy(v2(pad, 1));
+        igSameLine(0, 0);
+    }
     if (gui_secondary_button("Save profile", GUI_ICON_CHECK)) {
         gui_app_save(app);
     }

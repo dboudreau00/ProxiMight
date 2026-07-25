@@ -76,6 +76,11 @@ pmx_set_warnings(proximight)
 
 # Ship a console alongside the window in Debug (logs), hide it in Release.
 if(WIN32)
+    # The ICON resource: gives proximight.exe the chain-link mark in Explorer,
+    # on shortcuts and for the pinned taskbar entry. (The in-window/Alt-Tab icon
+    # is set separately at run time — see set_window_icon() in gui_main.c.)
+    target_sources(proximight PRIVATE proximight.rc)
+
     # Release builds use the WINDOWS subsystem so no console flashes up. MSVC
     # then looks for WinMain(), but we have a portable main() — point the entry
     # point back at the CRT's main startup rather than writing a second entry.

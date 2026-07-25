@@ -18,6 +18,34 @@ static unsigned mixpack(const float a[4], const float b[4], float m, float alpha
     return guix_rgbaf(o[0], o[1], o[2], alpha);
 }
 
+/* Button metrics in one place so gui_button() and gui_button_width() can never
+ * drift apart — a caller that right-aligns a button needs its exact width. */
+static void button_metrics(float *pad_x, float *pad_y, float *gap,
+                           float *iconsz) {
+    const float s = guix_dpi_scale();
+    if (pad_x != NULL) {
+        *pad_x = 13.0f * s;
+    }
+    if (pad_y != NULL) {
+        *pad_y = 8.0f * s;
+    }
+    if (gap != NULL) {
+        *gap = 8.0f * s;
+    }
+    if (iconsz != NULL) {
+        *iconsz = 15.0f * s;
+    }
+}
+
+float gui_button_width(const char *label, bool has_icon, float min_width) {
+    float pad_x = 0, gap = 0, iconsz = 0;
+    button_metrics(&pad_x, NULL, &gap, &iconsz);
+    float tw = 0, th = 0;
+    guix_calc_text(label != NULL ? label : "", &tw, &th);
+    float w = pad_x * 2.0f + (has_icon ? iconsz + gap : 0.0f) + tw;
+    return w < min_width ? min_width : w;
+}
+
 bool gui_button(const char *id, gui_icon_id icon, bool has_icon,
                 const char *label, gui_btn_kind kind, float min_width) {
     const gui_theme *t = g_theme;
@@ -25,16 +53,12 @@ bool gui_button(const char *id, gui_icon_id icon, bool has_icon,
         return false;
     }
     const float s = guix_dpi_scale();
-    const float pad_x = 13.0f * s, pad_y = 8.0f * s, gap = 8.0f * s;
-    const float iconsz = 15.0f * s;
+    float pad_x = 0, pad_y = 0, gap = 0, iconsz = 0;
+    button_metrics(&pad_x, &pad_y, &gap, &iconsz);
 
     float tw = 0, th = 0;
     guix_calc_text(label, &tw, &th);
-    float content_w = (has_icon ? iconsz + gap : 0) + tw;
-    float w = pad_x * 2 + content_w;
-    if (w < min_width) {
-        w = min_width;
-    }
+    float w = gui_button_width(label, has_icon, min_width);
     float h = (th > iconsz ? th : iconsz) + pad_y * 2;
 
     float x0 = 0, y0 = 0;

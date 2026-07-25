@@ -25,6 +25,32 @@ bool guix_should_close(void);
 void guix_request_close(void);
 void guix_set_window_title(const char *title);
 
+/* ---- window icon ------------------------------------------------------- */
+/* One square RGBA image: `size` x `size`, 4 bytes per pixel, NOT premultiplied,
+ * rows top-to-bottom. See gui_icon_chain_rgba() for the producer. */
+typedef struct guix_icon_image {
+    int size;
+    const unsigned char *rgba;
+} guix_icon_image;
+
+/* Give the window its icon (title bar, Alt-Tab, taskbar). Pass several sizes and
+ * the platform picks the best fit per surface. The pixels are copied, so the
+ * caller may free them as soon as this returns. No-op on platforms where GLFW
+ * doesn't support it (macOS takes its icon from the bundle). */
+void guix_set_window_icon(const guix_icon_image *images, int count);
+
+/* ---- native title bar -------------------------------------------------- */
+/* Ask the OS to recolor its OWN title bar so it matches the app's theme —
+ * without this a light caption sits on top of the dark UI. `dark` switches the
+ * caption's built-in text/button rendering; the three colors are packed as
+ * guix_rgba (0xAABBGGRR) and their alpha is ignored.
+ *
+ * Best-effort by design: the exact colors need Windows 11 (build 22000+) and
+ * `dark` alone needs Windows 10 1809+. Anywhere else this degrades to whatever
+ * the OS was already doing rather than failing. */
+void guix_set_titlebar_theme(bool dark, unsigned caption, unsigned text,
+                             unsigned border);
+
 /* Poll input + start a new imgui frame. */
 void guix_begin_frame(void);
 /* Render the frame, clearing to the given background color, then present. */

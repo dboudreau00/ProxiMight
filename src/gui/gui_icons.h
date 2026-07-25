@@ -40,4 +40,14 @@ void gui_icon(gui_icon_id id, float x, float y, float size, unsigned col);
  * usable for a following label). Returns nothing. */
 void gui_icon_inline(gui_icon_id id, float size, unsigned col);
 
+/* Rasterize the interlocked chain-link brand mark into `out` as `size` x `size`
+ * RGBA (4 bytes per pixel, NOT premultiplied, rows top-to-bottom) — the layout
+ * glfwSetWindowIcon wants. `out` must have room for size*size*4 bytes.
+ *
+ * Unlike every other function here this draws no imgui geometry and needs no
+ * frame in progress: it evaluates the same proportions offline, so the window
+ * and taskbar icon stays in step with the mark the UI paints without a second
+ * asset to keep in sync. */
+void gui_icon_chain_rgba(int size, unsigned char *out);
+
 #endif /* PMX_GUI_ICONS_H */
