@@ -109,5 +109,13 @@ Equivalent gates exist for WFP (`PMX_HAVE_WFP`), pf backend
   script still finds the toolchain (you'll see the resolved `cmake`/`ninja`/`cl`
   paths right after).
 - *First configure fails to fetch deps* — you're offline; connect and retry.
+- *`ninja: error: Stat(...): Filename longer than 260 characters`* during the
+  `cimgui` populate step — your checkout is too deep, not broken. FetchContent
+  builds each dependency in a sub-project whose stamp paths add roughly 130
+  characters (`build/<preset>/_deps/cimgui-subbuild/cimgui-populate-prefix/src/
+  cimgui-populate-stamp/...`), and Windows' legacy `MAX_PATH` is 260. Clone
+  somewhere shorter — `C:\src\ProxiMight` always works — or enable long paths
+  (`git config --system core.longpaths true`, plus the `LongPathsEnabled` policy).
+  Nested OneDrive or `Downloads` folders are the usual culprits.
 - *No window appears* — check `logs\proximight.log`; the debug build also prints
   to the console.
