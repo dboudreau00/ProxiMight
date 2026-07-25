@@ -198,6 +198,17 @@ static void vpn_editor(gui_app *app, pmx_vpn *v) {
         }
         igEndTable();
     }
+    /* A config can list more remotes than we track. Only the ones above are
+     * allowlisted, so failing over to a dropped one is blocked by our own kill
+     * switch — the user needs to know that, not just see a tidy list. */
+    if (v->endpoints_truncated) {
+        gui_vspace(6 * s);
+        gui_note(GUI_ICON_SHIELD,
+                 "This config lists more remotes than ProxiMight tracks. The "
+                 "extra ones are NOT allowlisted — if the client fails over to "
+                 "one, lockdown will block the tunnel.",
+                 t->warn);
+    }
     gui_vspace(10 * s);
 
     /* Parsed details. */

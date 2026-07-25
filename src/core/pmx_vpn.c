@@ -325,7 +325,14 @@ static bool is_secret_tag(const char *tag) {
  * `<connection>` is the one deliberate exception: its body really is
  * configuration, and OpenVPN parses it as such. */
 static bool is_parsed_container_tag(const char *tag) {
-    return ci_eq(tag, "connection");
+    /* Case-SENSITIVE, for the same reason the closing tag is: OpenVPN matches
+     * option names case-sensitively, so it treats <Connection> as an
+     * unrecognized inline FILE and never reads its body as configuration. A
+     * case-insensitive match here would parse a block OpenVPN ignores — letting
+     * `remote evil.example.com` inside <Connection> become a real endpoint (and
+     * hence a kill-switch allowlist entry), which is the exact injection the
+     * skip-everything default exists to prevent. Only lowercase is parsed. */
+    return strcmp(tag, "connection") == 0;
 }
 
 pmx_status pmx_vpn_parse_openvpn(const char *text, pmx_vpn *out) {
@@ -526,9 +533,19 @@ pmx_status pmx_vpn_load_file(const char *path, pmx_vpn *out) {
     if (out->label[0] == '\0') {
         pmx_strlcpy(out->label, pmx_vpn_kind_str(out->kind), sizeof(out->label));
     }
-    /* Deliberately logs the endpoint but never the config body. */
+    /* Deliberately logs the endpoint COUNT but never the config body. */
     PMX_LOGI("Imported %s VPN '%s' (%zu endpoint(s))",
              pmx_vpn_kind_str(out->kind), out->label, out->endpoint_count);
+    if (out->endpoints_truncated) {
+        /* Not cosmetic: lockdown allowlists exactly these endpoints, so a
+         * remote we dropped is one the tunnel can never reach once the kill
+         * switch is armed — the client rotates to it and the handshake is
+         * blocked, with nothing otherwise explaining why. */
+        PMX_LOGW("VPN '%s' lists more remotes than ProxiMight tracks (%d); the "
+                 "extra ones are NOT in the kill-switch allowlist, so if the "
+                 "client fails over to one the tunnel will be blocked.",
+                 out->label, PMX_MAX_VPN_ENDPOINTS);
+    }
     return PMX_OK;
 }
 

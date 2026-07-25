@@ -194,6 +194,18 @@ with anything real.
    this is the highest-value thing to fix next.** Mitigation meanwhile: the
    exposure requires code already running as your user on your machine.
 
+11. **Saving a profile can no longer destroy it.** `write_file_atomic` used to
+    `remove()` the target and then `rename()` the temp over it, leaving a window
+    with no profile at all — and if the rename failed (on Windows a sharing
+    violation from an AV scanner or the search indexer briefly holding the temp
+    is a real occurrence) it deleted the temp too and **both** files were gone.
+    That was survivable while saving was explicit, but became a live data-loss
+    path the moment `pmx_profile_load` started rewriting the file to migrate
+    legacy plaintext: merely opening the app could destroy the profile. It now
+    uses `MoveFileEx(..., MOVEFILE_REPLACE_EXISTING)` on Windows and plain
+    `rename()` elsewhere — both replace in one step, so a failure leaves the
+    original intact, and the temp is kept rather than deleted.
+
 10. **The connection log can drop rows under extreme load.** The engine's flow
     inbox is now capped (4096) instead of unbounded — a connect storm while the
     frame loop is stalled (dragging the window puts Win32 in a modal loop) could
@@ -237,12 +249,18 @@ than it first sounds: `pmx_engine` copies every parsed VPN endpoint into the
 host:port hole straight through the kill switch. The old test passed only because
 it happened to use `<ca>`.
 
-The parser now **skips every inline block by default** (`<connection>` is the one
-deliberate exception, because its body really is configuration) and matches the
-closing tag **case-sensitively**, like OpenVPN — a stray `</CA>` no longer ends a
-`<ca>` block early, which previously resumed parsing at a point OpenVPN still
-treats as certificate data. `test_vpn` now covers four unrecognized-tag
-injections and the mis-cased-close case.
+The parser now **skips every inline block by default** and matches tags
+**case-sensitively**, like OpenVPN. A stray `</CA>` no longer ends a `<ca>` block
+early (which previously resumed parsing at a point OpenVPN still treats as
+certificate data), and the one parsed exception — lowercase `<connection>`, whose
+body really is configuration — is matched exactly.
+
+That last part was a **follow-up fix**, and it is a good illustration of how
+these holes hide: the exception was originally matched case-*insensitively*, so
+`<Connection>` still had its body parsed as configuration even though OpenVPN
+treats it as an unrecognized inline file. The injection route was closed in one
+spelling and left open in another. `test_vpn` now covers four unrecognized-tag
+injections, the mis-cased close, and three case variants of `<connection>`.
 
 **Not defended, and worth knowing:** an imported `.ovpn` can still carry
 `script-security 2` plus `up <command>`, which **openvpn.exe itself** will

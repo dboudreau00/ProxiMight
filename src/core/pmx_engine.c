@@ -113,7 +113,19 @@ static void engine_on_flow(void *user, const pmx_flow *flow) {
     pmx_mutex_lock(e->inbox_mutex);
     if (e->inbox_len >= PMX_INBOX_MAX) {
         e->inbox_dropped++;
+        /* Say it out loud the first time and then at decade boundaries: a
+         * counter nobody looks at is the same as dropping them silently, and
+         * the connection log is now incomplete. Rate-limited because this runs
+         * on the backend thread during exactly the storm that caused it. */
+        bool announce = (e->inbox_dropped == 1) || (e->inbox_dropped % 1000 == 0);
+        uint64_t n = e->inbox_dropped;
         pmx_mutex_unlock(e->inbox_mutex);
+        if (announce) {
+            PMX_LOGW("Connection log is behind: %llu flow(s) dropped because the "
+                     "engine could not keep up. Verdicts are unaffected (they are "
+                     "decided inline), but the Connections view is incomplete.",
+                     (unsigned long long)n);
+        }
         return;
     }
     pmx_mutex_unlock(e->inbox_mutex);

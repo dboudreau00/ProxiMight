@@ -171,6 +171,25 @@ int main(void) {
         CHECK_STR_EQ(cc.endpoints[0].host, "c1.example.com");
     }
 
+    /* ...but ONLY in that exact spelling. OpenVPN matches option names
+     * case-sensitively, so it treats <Connection> as an unrecognized inline
+     * FILE and never reads the body. Accepting it case-insensitively here would
+     * parse a block OpenVPN ignores — an injection vector that also feeds the
+     * kill-switch allowlist. */
+    static const char *const kCaseVariants[] = {"Connection", "CONNECTION",
+                                                "ConNection"};
+    for (size_t i = 0; i < sizeof(kCaseVariants) / sizeof(kCaseVariants[0]); i++) {
+        char cfg[384];
+        snprintf(cfg, sizeof(cfg),
+                 "client\nremote real.example.com 1194\n"
+                 "<%s>\nremote evil.example.com 443 tcp\n</%s>\n",
+                 kCaseVariants[i], kCaseVariants[i]);
+        pmx_vpn cv2;
+        CHECK(pmx_vpn_parse_openvpn(cfg, &cv2) == PMX_OK);
+        CHECK_EQ_INT(cv2.endpoint_count, 1); /* ONLY the real remote */
+        CHECK(!bytes_contain(&cv2, sizeof(cv2), "evil.example.com"));
+    }
+
     /* A remote with no port inherits the global `port` directive. */
     const char *port_cfg = "proto tcp\nport 1195\nremote a.example.com\n";
     pmx_vpn pv;

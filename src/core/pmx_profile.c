@@ -7,6 +7,10 @@
 #include <string.h>
 #include <stdio.h>
 
+#if defined(_WIN32)
+#include <windows.h> /* MoveFileExA — atomic replace, see write_file_atomic */
+#endif
+
 /* Grow a dynamic array by doubling. Used only in functions that return a
  * pointer (so a failed realloc can bail with NULL). */
 #define PMX_GROW(arrptr, capptr, count, type)                                   \
@@ -964,11 +968,31 @@ static pmx_status write_file_atomic(const char *path, const void *bytes,
         remove(tmp);
         return PMX_ERR_IO;
     }
-    remove(path);
-    if (rename(tmp, path) != 0) {
-        remove(tmp);
+
+    /* Replace atomically, WITHOUT deleting the target first.
+     *
+     * The old sequence was remove(path) then rename(tmp, path), which opens a
+     * window where the user has no profile at all — and if the rename then
+     * fails (on Windows a sharing violation from an AV scanner or the search
+     * indexer briefly holding the temp file is a real occurrence) the temp was
+     * removed too and BOTH files were gone. That became a live data-loss path
+     * the moment pmx_profile_load started rewriting the file to migrate legacy
+     * plaintext: merely opening the app could destroy the profile.
+     *
+     * MoveFileEx with MOVEFILE_REPLACE_EXISTING replaces in one step, so a
+     * failure leaves the original untouched. POSIX rename() already has that
+     * semantic. Either way, on failure we keep the temp for diagnosis rather
+     * than deleting the only surviving copy of the new content. */
+#if defined(_WIN32)
+    if (!MoveFileExA(tmp, path,
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         return PMX_ERR_IO;
     }
+#else
+    if (rename(tmp, path) != 0) {
+        return PMX_ERR_IO;
+    }
+#endif
     return PMX_OK;
 }
 
