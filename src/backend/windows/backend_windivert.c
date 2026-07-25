@@ -392,15 +392,46 @@ static pmx_status wd_start(pmx_backend *self, const pmx_backend_config *cfg) {
                              0, 0);
     if (h == INVALID_HANDLE_VALUE) {
         DWORD e = GetLastError();
-        if (e == ERROR_ACCESS_DENIED) {
+        /* Name the actual cause. The old message blamed missing files for every
+         * failure, which sends you hunting through a directory that is fine
+         * when the real problem is the filter, the driver version, or Secure
+         * Boot. Each of these has a different fix. */
+        switch (e) {
+        case ERROR_ACCESS_DENIED:
             PMX_LOGE("[backend:windivert] access denied — ProxiMight must run as "
                      "Administrator to load the WinDivert driver.");
             return PMX_ERR_PERMISSION;
+        case ERROR_INVALID_PARAMETER:
+            PMX_LOGE("[backend:windivert] the driver REJECTED the open (error 87, "
+                     "invalid parameter). The files are present — this is a "
+                     "filter/layer/version problem, not a missing DLL. Most "
+                     "likely WinDivert.dll and WinDivert64.sys are different "
+                     "versions, or the loaded 'WinDivert' driver service is an "
+                     "older build than the .sys beside the exe. Check with: "
+                     "sc.exe query WinDivert");
+            return PMX_ERR_BACKEND;
+        case ERROR_FILE_NOT_FOUND:
+        case ERROR_MOD_NOT_FOUND:
+            PMX_LOGE("[backend:windivert] WinDivert.dll / WinDivert64.sys were not "
+                     "found next to the executable (error %lu).",
+                     (unsigned long)e);
+            return PMX_ERR_BACKEND;
+        case ERROR_INVALID_IMAGE_HASH:
+            PMX_LOGE("[backend:windivert] Windows refused the driver's signature "
+                     "(error 577). Secure Boot or a driver-signing policy is "
+                     "blocking it; do NOT work around this with an unsigned "
+                     "driver.");
+            return PMX_ERR_BACKEND;
+        case ERROR_SERVICE_DOES_NOT_EXIST:
+            PMX_LOGE("[backend:windivert] the WinDivert driver service could not "
+                     "be installed (error %lu).",
+                     (unsigned long)e);
+            return PMX_ERR_BACKEND;
+        default:
+            PMX_LOGE("[backend:windivert] WinDivertOpen failed (error %lu).",
+                     (unsigned long)e);
+            return PMX_ERR_BACKEND;
         }
-        PMX_LOGE("[backend:windivert] WinDivertOpen failed (error %lu). Is "
-                 "WinDivert.dll/.sys next to the executable?",
-                 (unsigned long)e);
-        return PMX_ERR_BACKEND;
     }
 
     /* The relay carries proxied flows; the NAT table remembers where they were
