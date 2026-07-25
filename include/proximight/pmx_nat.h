@@ -14,8 +14,10 @@
  *
  * The application never sees the substitution.
  *
- * Entries expire: a SYN that is dropped, or a flow the redirect layer never
- * sees close, must not leak a slot forever. Addresses are host byte order.
+ * Entries expire on INACTIVITY: a SYN that is dropped, or a flow the redirect
+ * layer never sees close, must not leak a slot forever — but a flow that is
+ * still passing traffic must never lose its mapping, because an unmapped flow is
+ * not blocked, it egresses direct. Addresses are host byte order.
  *
  * This is deliberately a standalone, side-effect-free module so the logic can
  * be unit tested without a driver.
@@ -47,7 +49,13 @@ pmx_status pmx_nat_add(pmx_nat *n, uint32_t src_addr, pmx_port src_port,
                        uint32_t orig_dst_addr, pmx_port orig_dst_port,
                        uint64_t now_ms);
 
-/* Copy out the entry for `src_port`, if it hasn't expired. */
+/* Copy out the entry for `src_port`, if it hasn't expired.
+ *
+ * NOT a pure read: a hit on a live entry refreshes its idle timer, because a
+ * lookup is precisely the evidence that the flow is still going. Without that,
+ * the TTL would kill the mapping of a perfectly healthy long-lived connection
+ * and its next packet would egress direct. A `closed` entry is not refreshed —
+ * it must stay reclaimable. */
 bool pmx_nat_find(pmx_nat *n, pmx_port src_port, uint64_t now_ms,
                   pmx_nat_entry *out);
 

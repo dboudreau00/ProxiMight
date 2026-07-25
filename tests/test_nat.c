@@ -109,5 +109,49 @@ int main(void) {
         pmx_nat_destroy(small);
     }
 
+    /* Regression: a LIVE flow must not lose its mapping just because it has
+     * outlived the TTL.
+     *
+     * Expiry used to be measured from the CONNECT (e.created_ms) and nothing
+     * refreshed it, so EVERY proxied connection lasting longer than ttl_ms
+     * silently stopped being rewritten — and an unmapped flow is not blocked, it
+     * egresses DIRECT to the real destination from the real source IP. That is
+     * precisely the bypass the eviction policy above is written to prevent,
+     * reached through the clock instead of through eviction. Expiry now tracks
+     * inactivity, and a lookup counts as activity. */
+    pmx_nat *live = pmx_nat_create(4, 1000);
+    CHECK(live != NULL);
+    if (live != NULL) {
+        CHECK(pmx_nat_add(live, local, 6000, IP(93, 184, 216, 34), 443, 0) ==
+              PMX_OK);
+        /* Poll it every 900ms — what the redirect layer does for every packet of
+         * a long download — for many multiples of the TTL. Under the old
+         * age-based rule this failed on the second iteration. */
+        uint64_t t = 0;
+        for (int i = 0; i < 20; i++) {
+            t += 900;
+            CHECK(pmx_nat_find(live, 6000, t, &e));
+            CHECK_EQ_INT(e.orig_dst_addr, IP(93, 184, 216, 34));
+            CHECK_EQ_INT(e.orig_dst_port, 443);
+        }
+        /* 18x the TTL of continuous use, still mapped. */
+        CHECK_EQ_INT(pmx_nat_count(live), 1);
+        /* Go quiet and it expires on schedule — the dropped-SYN case still works. */
+        CHECK(!pmx_nat_find(live, 6000, t + 1001, &e));
+
+        /* A CLOSED flow is NOT kept alive by lookups. Its mapping still matches
+         * (late packets go to the relay, never direct) but it must stay
+         * reclaimable, or a dead flow could pin its slot forever. */
+        CHECK(pmx_nat_add(live, local, 6001, IP(1, 1, 1, 1), 80, 100000) == PMX_OK);
+        pmx_nat_mark_closed(live, 6001);
+        CHECK(pmx_nat_find(live, 6001, 100500, &e)); /* still rewritten */
+        CHECK_EQ_INT(e.orig_dst_port, 80);
+        /* That hit must NOT have refreshed it: measured from the add, not from
+         * the lookup, this is past the TTL. */
+        CHECK(!pmx_nat_find(live, 6001, 101200, &e));
+
+        pmx_nat_destroy(live);
+    }
+
     return pmx_test_report();
 }

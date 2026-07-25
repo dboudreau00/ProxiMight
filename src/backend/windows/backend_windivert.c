@@ -85,6 +85,7 @@ typedef struct wd_impl {
     pmx_relay *relay;   /* local SOCKSifier that carries proxied flows  */
     pmx_port relay_port;
     pmx_nat *nat;       /* src_port -> original destination             */
+    DWORD own_pid;      /* so we never proxify ourselves (see wd_pump)  */
     uint64_t n_redirected;
     pmx_flow_cb cb;
     void *cb_user;
@@ -136,6 +137,21 @@ static void wd_pump(void *arg) {
         UINT8 proto = addr.Socket.Protocol;
         if (addr.Event != WINDIVERT_EVENT_SOCKET_CONNECT ||
             (proto != IPPROTO_TCP && proto != IPPROTO_UDP)) {
+            wd_allow(im->handle, &addr);
+            continue;
+        }
+
+        /* Our OWN connections are never subject to the user's rules.
+         *
+         * The relay dials the proxy from inside this very process, so an ordinary
+         * Proxifier-style rule ("any application -> proxy") matches it: it would
+         * be registered with the relay and the NAT table, and the network layer
+         * would then rewrite it straight back into the relay — ProxiMight
+         * proxying itself, forever. The capture filter already guarantees we
+         * cannot recapture packets we INJECT; this is the other half, the ones we
+         * ORIGINATE. It also keeps a Block rule from strangling our own checker
+         * and egress probes. */
+        if ((DWORD)addr.Socket.ProcessId == im->own_pid) {
             wd_allow(im->handle, &addr);
             continue;
         }
@@ -201,8 +217,15 @@ static void wd_pump(void *arg) {
         case PMX_VERDICT_PROXY: {
             pmx_port sport = (pmx_port)addr.Socket.LocalPort;
             bool v4 = !addr.IPv6;
+            /* UDP must be excluded here even though the SOCKET layer reports it.
+             * The relay and the NAT table are TCP constructs and the NETWORK
+             * filter begins with "tcp and", so a UDP flow could be registered and
+             * ALLOWED while no datagram was ever diverted — the app's DNS or QUIC
+             * traffic leaving in the clear with the log claiming "redirecting".
+             * Treat it like any other flow we cannot honour: fail closed by
+             * default. (IPv6 is refused the same way, via v4.) */
             bool routable = (d.via_count > 0 && im->relay != NULL &&
-                             im->nat != NULL && v4 && sport != 0);
+                             im->nat != NULL && v4 && !f.udp && sport != 0);
             bool registered = false;
             if (routable) {
                 /* Register with BOTH the relay and the NAT table before letting
@@ -234,6 +257,8 @@ static void wd_pump(void *arg) {
                  * protection than the user asked for. */
                 const char *why =
                     (!v4)          ? "IPv6 is not handled yet"
+                    : (f.udp)      ? "UDP is not redirected yet (needs SOCKS5 "
+                                     "UDP associate)"
                     : (sport == 0) ? "the flow has no local source port"
                     : (d.via_count == 0)
                         ? ((d.via_hop_count > 0)
@@ -318,12 +343,33 @@ static void wd_net_pump(void *arg) {
             if (addr.Outbound) {
                 pmx_port sport = (pmx_port)ntohs(tcp->SrcPort);
                 if (pmx_nat_find(im->nat, sport, now, &e)) {
-                    /* Make it a loopback conversation with the relay. */
-                    ip->SrcAddr = htonl(PMX_LOOPBACK_HOST_ORDER);
-                    ip->DstAddr = htonl(PMX_LOOPBACK_HOST_ORDER);
-                    tcp->DstPort = htons(im->relay_port);
-                    addr.Loopback = 1;
-                    rewrote = true;
+                    /* A source-port match alone is NOT proof this is the flow we
+                     * registered. The OS recycles ephemeral ports, so a brand new
+                     * connection to somewhere else can inherit a port whose entry
+                     * is still live — and rewriting that one would drag an
+                     * unrelated flow into the relay and hand it to the previous
+                     * flow's destination. Confirm the packet is actually headed
+                     * where we recorded before touching it. */
+                    uint32_t dst = ntohl(ip->DstAddr);
+                    pmx_port dport = (pmx_port)ntohs(tcp->DstPort);
+                    if (dst == e.orig_dst_addr && dport == e.orig_dst_port) {
+                        /* Make it a loopback conversation with the relay. */
+                        ip->SrcAddr = htonl(PMX_LOOPBACK_HOST_ORDER);
+                        ip->DstAddr = htonl(PMX_LOOPBACK_HOST_ORDER);
+                        tcp->DstPort = htons(im->relay_port);
+                        addr.Loopback = 1;
+                        rewrote = true;
+                    } else {
+                        /* Left alone deliberately. Seeing this constantly for
+                         * flows you DID expect to be proxied is the signature of
+                         * a byte-order mismatch between the SOCKET layer (which
+                         * fills the NAT entry) and the packet headers — worth
+                         * checking first if "redirecting" is logged but
+                         * n_redirected stays at 0. */
+                        PMX_LOGD("[backend:windivert] sport %u matches a mapping "
+                                 "for a different destination; not rewriting",
+                                 (unsigned)sport);
+                    }
                 }
             } else {
                 /* Reply from the relay: restore the endpoints the app expects. */
@@ -621,6 +667,7 @@ pmx_backend *pmx_backend_windivert_create(void) {
         return NULL;
     }
     im->block_when_cannot_proxy = true;
+    im->own_pid = GetCurrentProcessId();
     b->name = "windivert";
     b->impl = im;
     b->caps.per_app = true;    /* exact PID attribution from the driver */

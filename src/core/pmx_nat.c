@@ -11,6 +11,17 @@ typedef struct nat_slot {
      * straight to the real destination) but the slot may be reclaimed under
      * pressure ahead of any live flow. */
     bool closed;
+    /* Last time this mapping was actually USED (looked up by either pump).
+     *
+     * The TTL is measured against this, not against e.created_ms. Measuring
+     * against creation meant a mapping hard-expired `ttl_ms` after the CONNECT
+     * even while its flow was fully alive — and a live flow whose mapping has
+     * gone stops being rewritten, so the application's next segment egresses
+     * DIRECT to the real destination from the real source IP. That is the exact
+     * proxy bypass this table's eviction policy is written to prevent, arrived at
+     * through the clock instead of through eviction. Any flow that outlived the
+     * TTL (a long download, SSH, a websocket) hit it. */
+    uint64_t last_seen_ms;
     pmx_nat_entry e;
 } nat_slot;
 
@@ -55,9 +66,12 @@ void pmx_nat_destroy(pmx_nat *n) {
     free(n);
 }
 
+/* Expiry is INACTIVITY, not age. See nat_slot::last_seen_ms for why. An entry
+ * that is never looked up still expires ttl_ms after it was added, which is the
+ * case this was originally written for: a SYN that got dropped. */
 static bool expired(const pmx_nat *n, const nat_slot *s, uint64_t now_ms) {
-    return (now_ms > s->e.created_ms) &&
-           ((now_ms - s->e.created_ms) > (uint64_t)n->ttl_ms);
+    return (now_ms > s->last_seen_ms) &&
+           ((now_ms - s->last_seen_ms) > (uint64_t)n->ttl_ms);
 }
 
 /* Caller holds the lock. */
@@ -120,6 +134,7 @@ pmx_status pmx_nat_add(pmx_nat *n, uint32_t src_addr, pmx_port src_port,
 
     slot->used = true;
     slot->closed = false; /* reused slot starts live */
+    slot->last_seen_ms = now_ms;
     slot->e.src_addr = src_addr;
     slot->e.src_port = src_port;
     slot->e.orig_dst_addr = orig_dst_addr;
@@ -140,6 +155,13 @@ bool pmx_nat_find(pmx_nat *n, pmx_port src_port, uint64_t now_ms,
     if (slot != NULL && !expired(n, slot, now_ms)) {
         if (out != NULL) {
             *out = slot->e;
+        }
+        /* A lookup IS the activity that keeps a mapping alive, so refresh the
+         * idle timer — but only for a live flow. Refreshing a `closed` entry
+         * would let late packets to a dead flow pin its slot forever, and the
+         * whole point of the closed state is that the slot stays reclaimable. */
+        if (!slot->closed) {
+            slot->last_seen_ms = now_ms;
         }
         ok = true;
     }
@@ -168,6 +190,7 @@ void pmx_nat_remove(pmx_nat *n, pmx_port src_port) {
     if (slot != NULL) {
         slot->used = false;
         slot->closed = false;
+        slot->last_seen_ms = 0;
         memset(&slot->e, 0, sizeof(slot->e));
         if (n->count > 0) {
             n->count--;
@@ -186,6 +209,7 @@ size_t pmx_nat_expire(pmx_nat *n, uint64_t now_ms) {
         if (n->slots[i].used && expired(n, &n->slots[i], now_ms)) {
             n->slots[i].used = false;
             n->slots[i].closed = false;
+            n->slots[i].last_seen_ms = 0;
             memset(&n->slots[i].e, 0, sizeof(n->slots[i].e));
             if (n->count > 0) {
                 n->count--;
