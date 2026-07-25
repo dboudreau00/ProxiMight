@@ -140,12 +140,24 @@ with anything real.
    names do not. In the seeded "Local & LAN direct" rule, the `localhost` and
    `*.local` segments are dead while the three numeric ones work.
 
-   Fixing it properly is a design decision, not a patch — reverse-resolving every
-   connection would be slow and would itself leak DNS, so the likely answer is to
-   capture the name at resolution time (or via the app's DNS query) and/or to have
-   the UI refuse/flag name patterns while the active backend can't honour them.
-   Until then, **write host rules as IPs/CIDR-ish globs**, and treat a
-   name-based rule as documentation rather than enforcement.
+   **It is no longer silent (2026-07-25).** The limitation itself is unchanged —
+   the real fix needs name capture, which is a feature, not a patch — but it can
+   no longer bite you without saying so:
+   - `pmx_backend_caps.host_names` records whether a backend can ever put a NAME
+     in `dst_host`. The stub sets it **true** (it fabricates named demo traffic —
+     which is precisely why this went unnoticed: every test ran against the stub,
+     where name rules work perfectly). The WinDivert backend sets it **false**.
+   - `pmx_host_pattern_needs_names()` flags a pattern that only a name can
+     satisfy (`*.example.com` yes; `10.*`, `fe80::*`, `*` no).
+   - The rules editor shows a warning on such a rule while the active backend
+     can't honour it, and `pmx_engine_start` logs a `WARN` naming every enabled
+     rule that will never match.
+   - The seeded "Local & LAN direct" rule dropped its dead `localhost`/`*.local`
+     segments for numeric ones, and a test asserts the shipped profile never
+     relies on names again.
+
+   Until name capture lands, **write host rules as IP globs**. A name-based rule
+   is documentation, not enforcement — and now the app tells you so.
 
 8. **An invalid port spec is not enforced consistently.** The rules editor only
    *warns* about a spec that fails `pmx_port_spec_validate` — it still stores it,

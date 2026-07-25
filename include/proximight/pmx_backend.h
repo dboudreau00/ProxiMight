@@ -69,6 +69,20 @@ typedef struct pmx_backend_caps {
     bool can_block;  /* can enforce BLOCK                         */
     bool killswitch; /* cooperates with a firewall for lockdown   */
     bool real;       /* true redirection vs a simulation          */
+
+    /* True when `flow.dst_host` can carry a host NAME. When false the backend
+     * only ever reports a numeric IP literal, because that is all the OS hands
+     * it — the application resolved the name itself before connecting.
+     *
+     * This matters a great deal for rules: `host_pattern` is globbed against
+     * dst_host, so a name pattern like "*.example.com" can NEVER match on a
+     * backend with host_names == false. It is not a small display detail, it
+     * silently disables the rule. The GUI warns when a rule's host pattern
+     * needs names the active backend cannot supply.
+     *
+     * (The stub sets this true — it fabricates named demo traffic — which is
+     * exactly why name-based rules looked like they worked for so long.) */
+    bool host_names;
 } pmx_backend_caps;
 
 typedef struct pmx_backend_config {

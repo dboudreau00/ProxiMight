@@ -53,6 +53,29 @@ struct pmx_engine {
 static void engine_bind_backend(pmx_engine *e, pmx_backend *b);
 static void engine_refresh_snapshot(pmx_engine *e);
 
+/* Warn about enabled rules that match on a host NAME while the active backend
+ * only ever reports numeric addresses. Such a rule silently never fires: the
+ * app resolved the name itself, so dst_host is an IP literal and the traffic
+ * falls through to the default action while the UI still lists the rule as
+ * active. Runs whenever the backend changes AND on a successful start, because
+ * the capability is known as soon as the backend is set — waiting for a start
+ * that may fail (WinDivert needs Administrator) would hide it exactly when the
+ * user is switching to the backend that has the limitation. */
+static void audit_host_name_rules(pmx_engine *e) {
+    if (e == NULL || e->backend == NULL || e->backend->caps.host_names) {
+        return;
+    }
+    for (size_t i = 0; i < e->profile.rule_count; i++) {
+        const pmx_rule *r = &e->profile.rules[i];
+        if (r->enabled && pmx_host_pattern_needs_names(r->host_pattern)) {
+            PMX_LOGW("Rule '%s' matches on a host NAME, but backend '%s' only "
+                     "reports numeric addresses — this rule will NEVER match. "
+                     "Use IP patterns (e.g. 10.*) until name capture lands.",
+                     r->name, e->backend->name);
+        }
+    }
+}
+
 /* ---- flow inbox (called from the backend thread) ----------------------- */
 
 static void engine_on_flow(void *user, const pmx_flow *flow) {
@@ -117,6 +140,7 @@ pmx_engine *pmx_engine_create(void) {
     pmx_strlcpy(e->status.backend_name, e->backend->name,
                 sizeof(e->status.backend_name));
     e->status.backend_real = e->backend->caps.real;
+    e->status.backend_host_names = e->backend->caps.host_names;
     e->status.lockdown_state = PMX_LD_INACTIVE;
     PMX_LOGI("Engine created (backend '%s', firewall '%s')", e->backend->name,
              e->firewall ? e->firewall->name : "none");
@@ -465,10 +489,12 @@ pmx_status pmx_engine_start(pmx_engine *e) {
     e->status.running = true;
     e->status.backend_active = true;
     e->status.backend_real = e->backend->caps.real;
+    e->status.backend_host_names = e->backend->caps.host_names;
     pmx_strlcpy(e->status.backend_name, e->backend->name,
                 sizeof(e->status.backend_name));
     e->last_health_submit_ms = 0;
     PMX_LOGI("Engine started");
+    audit_host_name_rules(e);
     return PMX_OK;
 }
 
@@ -589,5 +615,7 @@ pmx_status pmx_engine_set_backend(pmx_engine *e, pmx_backend *backend) {
     pmx_strlcpy(e->status.backend_name, backend->name,
                 sizeof(e->status.backend_name));
     e->status.backend_real = backend->caps.real;
+    e->status.backend_host_names = backend->caps.host_names;
+    audit_host_name_rules(e);
     return PMX_OK;
 }

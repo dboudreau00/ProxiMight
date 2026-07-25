@@ -494,8 +494,12 @@ void pmx_profile_seed_defaults(pmx_profile *pf) {
     pmx_rule *local = pmx_profile_add_rule(pf);
     if (local != NULL) {
         pmx_strlcpy(local->name, "Local & LAN direct", sizeof(local->name));
+        /* Numeric patterns only, deliberately. A real redirection backend sees
+         * the connect after the app resolved the name, so dst_host is an IP
+         * literal — "localhost" and "*.local" would never match and would just
+         * be decoration. 127.* already covers loopback. */
         pmx_strlcpy(local->host_pattern,
-                    "localhost;127.*;10.*;192.168.*;*.local",
+                    "127.*;10.*;192.168.*;172.16.*;169.254.*",
                     sizeof(local->host_pattern));
         local->action = PMX_ACTION_DIRECT;
         local->target_kind = PMX_TARGET_NONE;

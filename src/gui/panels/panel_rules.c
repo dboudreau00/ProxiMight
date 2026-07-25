@@ -79,8 +79,24 @@ static void rule_editor(gui_app *app, pmx_rule *r, size_t index) {
                    sizeof(r->app_pattern), false);
     gui_vspace(4 * s);
     gui_field_label("Target hosts");
-    gui_input_text("##rhost", "*.example.com;10.*   (blank = any)",
+    gui_input_text("##rhost", "10.*;192.168.*   (blank = any)",
                    r->host_pattern, sizeof(r->host_pattern), false);
+    /* A name pattern can only match if the active backend reports host names.
+     * The real Windows backend sees the connect AFTER the app resolved the
+     * name, so it only has an IP — such a rule would silently never fire. */
+    {
+        pmx_engine_status est;
+        memset(&est, 0, sizeof(est));
+        pmx_engine_get_status(app->engine, &est);
+        if (!est.backend_host_names &&
+            pmx_host_pattern_needs_names(r->host_pattern)) {
+            gui_vspace(4 * s);
+            gui_note(GUI_ICON_SHIELD,
+                     "This backend reports numeric addresses only — a host-name "
+                     "pattern will NEVER match. Use IP patterns (e.g. 10.*).",
+                     t->warn);
+        }
+    }
     gui_vspace(4 * s);
     gui_field_label("Ports");
     gui_input_text("##rports", "80,443,8000-8080   (blank = any)", r->port_spec,

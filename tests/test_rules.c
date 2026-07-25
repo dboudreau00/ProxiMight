@@ -43,6 +43,23 @@ int main(void) {
     CHECK(pmx_port_spec_validate("8000 -8080") == PMX_OK);
     CHECK(pmx_port_spec_match("80, 443, 1000 - 2000", 1500));
 
+    /* Host patterns that can only ever match a NAME. A backend reporting just
+     * numeric addresses can never satisfy these, so the UI/engine warn instead
+     * of letting the rule fail silently. */
+    CHECK(pmx_host_pattern_needs_names("*.example.com"));
+    CHECK(pmx_host_pattern_needs_names("localhost"));
+    CHECK(pmx_host_pattern_needs_names("*.local"));
+    CHECK(pmx_host_pattern_needs_names("10.*;*.evil.net")); /* any segment */
+    CHECK(!pmx_host_pattern_needs_names("10.*"));
+    CHECK(!pmx_host_pattern_needs_names("192.168.1.5"));
+    CHECK(!pmx_host_pattern_needs_names("127.*;10.*;192.168.*"));
+    CHECK(!pmx_host_pattern_needs_names("*"));
+    CHECK(!pmx_host_pattern_needs_names(""));
+    CHECK(!pmx_host_pattern_needs_names(NULL));
+    /* IPv6 literals are hex, so letters there are not a name. */
+    CHECK(!pmx_host_pattern_needs_names("fe80::*"));
+    CHECK(!pmx_host_pattern_needs_names("2001:db8::1"));
+
     /* A freshly created rule must be INERT: it has empty patterns, so it
      * matches every connection. Defaulting to PROXY with no target made it
      * resolve to "proxy via nothing" the moment it was added. */

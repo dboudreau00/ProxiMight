@@ -186,6 +186,38 @@ pmx_status pmx_port_spec_validate(const char *spec) {
     return saw_number ? PMX_OK : PMX_ERR_PARSE;
 }
 
+bool pmx_host_pattern_needs_names(const char *pattern) {
+    if (pattern == NULL) {
+        return false;
+    }
+    /* A numeric IPv4/IPv6 literal is digits, dots, colons and (for a glob)
+     * '*'/'?'. Any LETTER means the segment can only match a name. Hex IPv6
+     * literals use letters too, so treat a segment containing ':' as numeric. */
+    const char *s = pattern;
+    while (*s != '\0') {
+        const char *seg = s;
+        while (*s != '\0' && *s != ';') {
+            s++;
+        }
+        bool has_alpha = false;
+        bool has_colon = false;
+        for (const char *c = seg; c < s; c++) {
+            if (isalpha((unsigned char)*c)) {
+                has_alpha = true;
+            } else if (*c == ':') {
+                has_colon = true;
+            }
+        }
+        if (has_alpha && !has_colon) {
+            return true;
+        }
+        if (*s == ';') {
+            s++;
+        }
+    }
+    return false;
+}
+
 bool pmx_rule_matches(const pmx_rule *r, const pmx_conn_query *q) {
     if (r == NULL || q == NULL) {
         return false;

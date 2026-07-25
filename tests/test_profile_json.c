@@ -10,6 +10,13 @@ int main(void) {
     pmx_profile a;
     pmx_profile_seed_defaults(&a);
 
+    /* The shipped profile must not rely on host NAMES: a real redirection
+     * backend sees the connect after the app resolved the name, so it only
+     * reports a numeric address and a name pattern would silently never fire. */
+    for (size_t i = 0; i < a.rule_count; i++) {
+        CHECK(!pmx_host_pattern_needs_names(a.rules[i].host_pattern));
+    }
+
     /* Add a proxy with credentials to exercise auth round-tripping. */
     pmx_proxy *p = pmx_profile_add_proxy(&a);
     CHECK(p != NULL);

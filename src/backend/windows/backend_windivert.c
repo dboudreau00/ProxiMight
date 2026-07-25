@@ -588,6 +588,10 @@ pmx_backend *pmx_backend_windivert_create(void) {
     b->caps.can_block = true;  /* non-sniff handle: we can drop connects */
     b->caps.killswitch = false;
     b->caps.real = false;      /* still cannot redirect a flow to a proxy */
+    /* The SOCKET layer reports the remote ADDRESS; the app already resolved the
+     * name itself, so we can only ever format a numeric literal into dst_host.
+     * Rules that glob a host NAME therefore cannot match here. */
+    b->caps.host_names = false;
     b->start = wd_start;
     b->stop = wd_stop;
     b->is_active = wd_is_active;

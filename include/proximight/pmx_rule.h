@@ -75,6 +75,17 @@ bool pmx_port_spec_match(const char *spec, pmx_port port);
 /* Validate a port spec string. PMX_OK or PMX_ERR_PARSE. */
 pmx_status pmx_port_spec_validate(const char *spec);
 
+/* True if any segment of this ';'-separated host pattern can only ever match a
+ * host NAME — i.e. it contains a letter, so no numeric IPv4/IPv6 literal can
+ * satisfy it ("*.example.com" yes; "10.*", "192.168.1.5", "*" no).
+ *
+ * Why this exists: `host_pattern` is globbed against `pmx_flow.dst_host`, and a
+ * backend whose caps.host_names is false only ever puts a numeric literal
+ * there (the application resolved the name itself before connecting). Such a
+ * rule then silently never matches — traffic escapes a Block/Proxy rule that
+ * looks active in the UI. Callers use this to warn instead of failing quietly. */
+bool pmx_host_pattern_needs_names(const char *pattern);
+
 PMX_END_DECLS
 
 #endif /* PROXIMIGHT_PMX_RULE_H */

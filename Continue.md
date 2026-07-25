@@ -346,8 +346,19 @@ Priority order if you continue:
    hostile proxy stall the kill switch; unvalidated persisted timeouts; a
    shutdown use-after-free; a new rule defaulting to "proxy via nothing"; and a
    `8000 - 8080` port spec silently matching only its endpoints.
-   **Still open and worth a look:** host-NAME rules never match on the WinDivert
-   backend (§ PRIVACY-SECURITY #7) — the biggest remaining correctness gap;
+   **Host-NAME rules (§ PRIVACY-SECURITY #7) are now loud, not silent.** The
+   limitation stands — WinDivert reports only numeric addresses, so name patterns
+   can't match — but `caps.host_names` + `pmx_host_pattern_needs_names()` now
+   drive a rules-editor warning and a `WARN` per offending rule whenever the
+   backend changes or the engine starts. Verified end-to-end: with
+   `--backend=platform`, a `*.doubleclick.net` rule logs "will NEVER match" while
+   a `10.*;192.168.*` rule correctly does not. (Trying to verify it is what
+   revealed the audit was originally gated behind a *successful* backend start,
+   which never happens unelevated — moved to backend-set time.) **Real name
+   capture is still the open feature.** The seeded profile dropped its dead
+   `localhost`/`*.local` segments, with a test guarding against regression.
+
+   **Still open and worth a look:**
    invalid port specs still enforce leniently (#8); checker cancellation and
    per-address connect timeouts (#6); OpenVPN's unauthenticated management
    socket and `pmx_proc_run`'s 4 KB pipe deadlock. Still no *external* review.

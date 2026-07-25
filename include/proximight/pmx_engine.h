@@ -38,6 +38,9 @@ typedef struct pmx_engine_status {
     bool running;
     bool backend_active;
     bool backend_real;
+    /* Mirrors caps.host_names: false means flows only ever carry a numeric IP,
+     * so rules whose host pattern needs a NAME can never match. */
+    bool backend_host_names;
     char backend_name[PMX_MAX_LABEL];
     pmx_lockdown_state lockdown_state;
     uint64_t flows_total;

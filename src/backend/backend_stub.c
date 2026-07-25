@@ -203,6 +203,7 @@ pmx_backend *pmx_backend_stub_create(void) {
     b->caps.can_block = false;
     b->caps.killswitch = false;
     b->caps.real = false;
+    b->caps.host_names = true; /* demo flows carry names like "example.com" */
     b->start = stub_start;
     b->stop = stub_stop;
     b->is_active = stub_is_active;
