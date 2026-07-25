@@ -33,6 +33,37 @@ int main(void) {
     CHECK(st == PMX_OK);
     CHECK_EQ_INT(code, 3);
 
+    /* A child that writes MORE than the pipe buffer (4 KB default) must still
+     * complete. Regression: we waited for exit before reading, so the child
+     * blocked in WriteFile on a full pipe while we blocked in
+     * WaitForSingleObject — a deadlock that only broke at the timeout, killing
+     * the child mid-operation. `wg show` on a many-peer interface hit exactly
+     * this. Emit ~24 KB via a batch loop and require a clean, prompt exit. */
+    {
+        char big[8192];
+        code = -1;
+        st = pmx_proc_run(
+            "cmd.exe /c \"for /L %i in (1,1,300) do @echo "
+            "0123456789012345678901234567890123456789012345678901234567890123456789\"",
+            15000, &code, big, sizeof(big));
+        CHECK(st == PMX_OK); /* NOT PMX_ERR_TIMEOUT */
+        CHECK_EQ_INT(code, 0);
+        /* The capture buffer fills; the excess is drained and discarded so the
+         * child can finish. What we kept must be NUL-terminated and non-empty. */
+        CHECK(strlen(big) > 0);
+        CHECK(strlen(big) < sizeof(big));
+        CHECK(strstr(big, "0123456789") != NULL);
+    }
+
+    /* Same shape with NO capture buffer: the non-redirected path must still run
+     * the child to completion. (Output to NUL so it can't pollute ctest logs.) */
+    code = -1;
+    st = pmx_proc_run("cmd.exe /c \"for /L %i in (1,1,300) do @echo "
+                      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" >NUL",
+                      15000, &code, NULL, 0);
+    CHECK(st == PMX_OK);
+    CHECK_EQ_INT(code, 0);
+
     /* A hung child must be terminated at the timeout rather than hanging us. */
     code = -1;
     st = pmx_proc_run("cmd.exe /c ping -n 20 127.0.0.1 >NUL", 1200, &code, NULL, 0);

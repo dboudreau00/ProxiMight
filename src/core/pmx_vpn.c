@@ -111,8 +111,15 @@ static bool parse_hostport(const char *s, char *host, size_t hcap,
 }
 
 static void add_endpoint(pmx_vpn *v, const char *host, pmx_port port, bool udp) {
-    if (v->endpoint_count >= PMX_MAX_VPN_ENDPOINTS || host == NULL ||
-        host[0] == '\0') {
+    if (host == NULL || host[0] == '\0') {
+        return;
+    }
+    if (v->endpoint_count >= PMX_MAX_VPN_ENDPOINTS) {
+        /* Commercial .ovpn files routinely list 10-20 failover remotes. A
+         * dropped one is not cosmetic: lockdown allowlists these endpoints, so
+         * if the client rotates to a remote we never recorded, the kill switch
+         * blocks the tunnel's own handshake. Record it so the UI can say so. */
+        v->endpoints_truncated = true;
         return;
     }
     pmx_vpn_endpoint *e = &v->endpoints[v->endpoint_count++];
@@ -120,6 +127,39 @@ static void add_endpoint(pmx_vpn *v, const char *host, pmx_port port, bool udp) 
     pmx_strlcpy(e->host, host, sizeof(e->host));
     e->port = port;
     e->udp = udp;
+}
+
+/* Editors on Windows love to save configs as UTF-8 *with BOM*. Those three
+ * bytes are otherwise invisible and would glue themselves to the first token:
+ * "\xEF\xBB\xBF[Interface]" never matches "[Interface]", so the whole section
+ * was skipped and the file was rejected with a confusing "no PrivateKey". */
+static const char *skip_bom(const char *text) {
+    if (text != NULL && (unsigned char)text[0] == 0xEF &&
+        (unsigned char)text[1] == 0xBB && (unsigned char)text[2] == 0xBF) {
+        return text + 3;
+    }
+    return text;
+}
+
+/* Does this AllowedIPs value route *everything*? Besides the obvious 0.0.0.0/0
+ * and ::/0, the two-halves idiom (0.0.0.0/1 + 128.0.0.0/1, and ::/1 + 8000::/1)
+ * also covers the whole address space — it is what many providers emit to beat
+ * a default route on metric. Calling that "split tunnel" in the UI would be an
+ * inverted privacy claim, which is worse than saying nothing. */
+static bool allowed_ips_is_full_tunnel(const char *val) {
+    if (val == NULL) {
+        return false;
+    }
+    if (strstr(val, "0.0.0.0/0") != NULL || strstr(val, "::/0") != NULL) {
+        return true;
+    }
+    if (strstr(val, "0.0.0.0/1") != NULL && strstr(val, "128.0.0.0/1") != NULL) {
+        return true;
+    }
+    if (strstr(val, "::/1") != NULL && strstr(val, "8000::/1") != NULL) {
+        return true;
+    }
+    return false;
 }
 
 /* ---------------------------------------------------------------- api ---- */
@@ -147,6 +187,7 @@ pmx_status pmx_vpn_sniff(const char *text, pmx_vpn_kind *out_kind) {
     if (text == NULL || out_kind == NULL) {
         return PMX_ERR_INVALID_ARG;
     }
+    text = skip_bom(text);
     /* WireGuard configs are INI with an [Interface] section. */
     if (strstr(text, "[Interface]") != NULL || strstr(text, "[interface]") != NULL) {
         *out_kind = PMX_VPN_WIREGUARD;
@@ -172,7 +213,7 @@ pmx_status pmx_vpn_parse_wireguard(const char *text, pmx_vpn *out) {
     out->kind = PMX_VPN_WIREGUARD;
 
     enum { SEC_NONE, SEC_IFACE, SEC_PEER } sec = SEC_NONE;
-    const char *p = text;
+    const char *p = skip_bom(text);
     char line[1024];
 
     while (*p != '\0') {
@@ -233,8 +274,7 @@ pmx_status pmx_vpn_parse_wireguard(const char *text, pmx_vpn *out) {
                 out->has_preshared_key = true; /* presence only */
             } else if (ci_eq(key, "AllowedIPs")) {
                 pmx_strlcpy(out->allowed_ips, val, sizeof(out->allowed_ips));
-                if (strstr(val, "0.0.0.0/0") != NULL ||
-                    strstr(val, "::/0") != NULL) {
+                if (allowed_ips_is_full_tunnel(val)) {
                     out->full_tunnel = true;
                 }
             } else if (ci_eq(key, "Endpoint")) {
@@ -300,7 +340,7 @@ pmx_status pmx_vpn_parse_openvpn(const char *text, pmx_vpn *out) {
     char skipping_tag[64];
     skipping_tag[0] = '\0';
 
-    const char *p = text;
+    const char *p = skip_bom(text);
     char line[1024];
 
     while (*p != '\0') {

@@ -181,6 +181,59 @@ int main(void) {
         CHECK(!pv.endpoints[0].udp); /* proto tcp */
     }
 
+    /* --- a UTF-8 BOM must not hide the [Interface] section -------------------
+     * Editors on Windows save configs BOM-first; the three bytes glued
+     * themselves to "[Interface]", so the section never matched and a perfectly
+     * good config was rejected with "no PrivateKey". */
+    const char *bom_cfg = "\xEF\xBB\xBF[Interface]\nPrivateKey = QUJD\n"
+                          "Address = 10.9.0.2/32\n\n[Peer]\n"
+                          "PublicKey = WFla\nEndpoint = vpn.example.com:51820\n"
+                          "AllowedIPs = 0.0.0.0/0\n";
+    pmx_vpn bomv;
+    CHECK(pmx_vpn_parse_wireguard(bom_cfg, &bomv) == PMX_OK);
+    CHECK(bomv.has_private_key);
+    CHECK_STR_EQ(bomv.address, "10.9.0.2/32");
+    CHECK(bomv.full_tunnel);
+    pmx_vpn_kind bk;
+    CHECK(pmx_vpn_sniff(bom_cfg, &bk) == PMX_OK);
+    CHECK_EQ_INT(bk, PMX_VPN_WIREGUARD);
+
+    /* --- the two-halves idiom really is a FULL tunnel ------------------------
+     * 0.0.0.0/1 + 128.0.0.0/1 covers all of IPv4. Badging that "split tunnel"
+     * would be an inverted privacy claim. */
+    const char *halves = "[Interface]\nPrivateKey = QUJD\n[Peer]\n"
+                         "Endpoint = vpn.example.com:51820\n"
+                         "AllowedIPs = 0.0.0.0/1, 128.0.0.0/1\n";
+    pmx_vpn hv;
+    CHECK(pmx_vpn_parse_wireguard(halves, &hv) == PMX_OK);
+    CHECK(hv.full_tunnel);
+
+    /* A genuine split tunnel must still read as split. */
+    const char *split = "[Interface]\nPrivateKey = QUJD\n[Peer]\n"
+                        "Endpoint = vpn.example.com:51820\n"
+                        "AllowedIPs = 10.0.0.0/8, 192.168.0.0/16\n";
+    pmx_vpn sv;
+    CHECK(pmx_vpn_parse_wireguard(split, &sv) == PMX_OK);
+    CHECK(!sv.full_tunnel);
+
+    /* --- dropping remotes past the cap must be REPORTED, not silent ----------
+     * lockdown allowlists these endpoints, so a remote we never recorded is one
+     * the tunnel can never reach once the kill switch is armed. */
+    {
+        char many[2048];
+        int n = snprintf(many, sizeof(many), "client\ndev tun\nproto udp\n");
+        for (int i = 0; i < PMX_MAX_VPN_ENDPOINTS + 4; i++) {
+            n += snprintf(many + n, sizeof(many) - (size_t)n,
+                          "remote r%d.example.com 1194\n", i);
+        }
+        pmx_vpn mv;
+        CHECK(pmx_vpn_parse_openvpn(many, &mv) == PMX_OK);
+        CHECK_EQ_INT(mv.endpoint_count, PMX_MAX_VPN_ENDPOINTS);
+        CHECK(mv.endpoints_truncated);
+    }
+    /* A config that fits must NOT claim truncation. */
+    CHECK(!ov.endpoints_truncated);
+
     /* ---------------- sniffing ---------------- */
     pmx_vpn_kind k;
     CHECK(pmx_vpn_sniff(kWireguard, &k) == PMX_OK);

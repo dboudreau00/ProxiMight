@@ -63,6 +63,11 @@ typedef struct pmx_vpn {
     /* OpenVPN configs commonly list several `remote` lines for failover. */
     pmx_vpn_endpoint endpoints[PMX_MAX_VPN_ENDPOINTS];
     size_t endpoint_count;
+    /* True when the config listed MORE remotes than we can hold. This matters:
+     * the kill-switch allowlist is built from these endpoints, so a remote we
+     * dropped is one the tunnel can never reach once lockdown is armed — the
+     * client would rotate to it and be blocked. Surfaced instead of silent. */
+    bool endpoints_truncated;
 
     char dns[PMX_MAX_HOST]; /* declared/pushed DNS, if any */
     int mtu;                /* 0 = unspecified             */

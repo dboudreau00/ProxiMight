@@ -89,6 +89,21 @@ static vpn_entry *entry_for(pmx_vpn_runner *r, pmx_id id, bool create) {
             return &r->entries[i];
         }
     }
+    /* No free slot. Slots were never released, so trying eight different
+     * tunnels in one session permanently wedged the ninth. Reclaim a finished
+     * one — DOWN or FAILED with no live child — keeping its status visible
+     * until the space is actually needed. A RUNNING tunnel is never evicted. */
+    for (size_t i = 0; i < PMX_VPN_MAX_TRACKED; i++) {
+        vpn_entry *e = &r->entries[i];
+        if (e->proc == NULL &&
+            (e->state == PMX_VPN_DOWN || e->state == PMX_VPN_FAILED)) {
+            memset(e, 0, sizeof(*e));
+            e->used = true;
+            e->id = id;
+            e->state = PMX_VPN_DOWN;
+            return e;
+        }
+    }
     return NULL;
 }
 
@@ -460,7 +475,11 @@ pmx_status pmx_vpn_query_status(pmx_vpn_runner *r, const pmx_vpn *v,
         }
 
         char cmd[PMX_MAX_PATH + 128];
-        snprintf(cmd, sizeof(cmd), "\"%s\\wg.exe\" show %s dump", dir,
+        /* Quote the tunnel name like every other interpolation here: it comes
+         * from the config FILENAME, so "US East.conf" would otherwise split
+         * into two arguments and wg would fail with a misleading
+         * "usually needs Administrator". */
+        snprintf(cmd, sizeof(cmd), "\"%s\\wg.exe\" show \"%s\" dump", dir,
                  e->tunnel_name);
         char text[4096];
         int code = -1;
