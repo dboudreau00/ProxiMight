@@ -7,7 +7,10 @@
 #define PMX_VERSION_MAJOR 0
 #define PMX_VERSION_MINOR 1
 #define PMX_VERSION_PATCH 0
-#define PMX_VERSION_STRING "0.1.0"
+/* -alpha is load-bearing, not decoration: per-app traffic REDIRECTION has never
+ * been observed on the wire (caps.real == false). Drop the suffix when the
+ * WinDivert wire test in docs/SETUP-WINDIVERT.md passes. */
+#define PMX_VERSION_STRING "0.1.0-alpha"
 #define PMX_APP_NAME "ProxiMight"
 
 #include "proximight/pmx_types.h"

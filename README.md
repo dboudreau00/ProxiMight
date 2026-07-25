@@ -2,13 +2,13 @@
 
 # ProxiMight
 
-**A per-application proxifier for Windows & macOS.**
-Route any app's traffic through SOCKS/HTTPS proxies and proxy chains, with a
-hard-wired lockdown kill-switch so nothing leaks when a proxy drops.
+**A per-application proxifier for Windows.** *(macOS is scaffolding, not yet built.)*
+Route any app's traffic through SOCKS/HTTP proxies and proxy chains, decided by
+rules you write — with a lockdown kill-switch designed to fail closed.
 
 *Written in C. Dear ImGui front-end. Chain-link by design.*
 
-`unaudited · pre-alpha · not for protecting anything you can't afford to lose`
+`unaudited · pre-alpha · redirection unproven on the wire · not for protecting anything you can't afford to lose`
 
 </div>
 
