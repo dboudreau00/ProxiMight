@@ -93,16 +93,23 @@ with anything real.
    entry** when full — which for long-lived flows is an *active* connection, so
    the evicted flow stopped being rewritten and egressed **direct to the real
    destination**, a silent proxy bypass above ~1024 concurrent flows. That is
-   fixed: `pmx_nat_add` now reclaims a free or **expired** slot and, if the table
-   is full of *live* flows, **fails closed** (`PMX_ERR_STATE`) so the socket layer
-   blocks the new connection rather than un-proxying an old one; and the relay
-   drops a flow's NAT entry the moment its connection ends
-   (`pmx_relay_set_close_cb` → `pmx_nat_remove`), so the table doesn't wedge with
-   dead entries. Because the whole redirect path is still unverified on the wire,
-   the exact **TCP teardown** behaviour with prompt entry removal (a stray
-   teardown packet vs. a delayed close on the app side) should be confirmed during
-   the elevated wire test; the serious mid-stream eviction leak is gone either
-   way. Covered by `test_nat`.
+   fixed: `pmx_nat_add` now reclaims a free, **expired**, or **finished** slot
+   and, if the table is full of *live* flows, **fails closed** (`PMX_ERR_STATE`)
+   so the socket layer blocks the new connection rather than un-proxying an old
+   one.
+
+   The teardown half was subtler, and the first attempt got it **wrong**: the
+   relay's close callback originally *deleted* the NAT entry the moment its
+   connection ended. But the application's socket can still be open — it is only
+   then learning the connection went away — and the redirect layer rewrites a
+   packet **only** when `pmx_nat_find` hits, so the app's next packet would have
+   gone straight to the real destination from the real source IP. That is the
+   same silent bypass, just moved to teardown, and it was *introduced* by the
+   fix. The callback now calls `pmx_nat_mark_closed`: the mapping keeps matching
+   (late packets still go to the relay, which refuses them) while the slot
+   becomes reclaimable, so the table still cannot wedge. `test_nat` pins both
+   halves — a closed flow still resolves, and its slot can be taken by a new flow
+   while a live flow's never is.
 
 6. **Checker robustness gaps against a hostile proxy (partly open).** A proxy you
    configure is trusted to move your bytes, but it is still a remote party that

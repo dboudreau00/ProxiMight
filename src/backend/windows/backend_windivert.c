@@ -351,12 +351,20 @@ static void wd_net_pump(void *arg) {
     }
 }
 
-/* Relay close callback: a proxied flow ended, so forget its NAT mapping. Runs
- * on a relay worker thread; pmx_nat_remove is internally locked. */
+/* Relay close callback: a proxied flow's relay side ended.
+ *
+ * MARK it closed rather than deleting it. The application's socket for this
+ * source port can still be open — it is only now learning the connection went
+ * away — and wd_net_pump rewrites a packet ONLY when pmx_nat_find hits. Deleting
+ * the mapping here would send the app's next packet straight to the real
+ * destination from the real source IP: precisely the silent proxy bypass the
+ * rest of the NAT work exists to prevent. A closed entry keeps matching (traffic
+ * still goes to the relay, which refuses it) while becoming reclaimable, so the
+ * table still cannot wedge. Runs on a relay worker thread; pmx_nat is locked. */
 static void wd_on_flow_end(void *user, pmx_port src_port) {
     wd_impl *im = (wd_impl *)user;
     if (im != NULL && im->nat != NULL) {
-        pmx_nat_remove(im->nat, src_port);
+        pmx_nat_mark_closed(im->nat, src_port);
     }
 }
 

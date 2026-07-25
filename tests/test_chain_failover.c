@@ -3,6 +3,49 @@
 #include "proximight/pmx_lockdown.h"
 #include "proximight/pmx_log.h"
 
+#include <stdlib.h>
+#include <string.h>
+
+/* A firewall that ACCEPTS the call but fails to engage — what a real WFP
+ * backend does when it is not elevated. A NULL firewall alone cannot exercise
+ * the engage-failure branches, because production always has a firewall object;
+ * it just may not be able to enforce. */
+typedef struct failing_fw {
+    bool engaged;
+    int engage_calls;
+} failing_fw;
+
+static pmx_status failing_engage(pmx_firewall *self, const pmx_fw_endpoint *a,
+                                 size_t n, const pmx_lockdown_policy *p) {
+    (void)a; (void)n; (void)p;
+    ((failing_fw *)self->impl)->engage_calls++;
+    return PMX_ERR_PERMISSION; /* e.g. "needs Administrator" */
+}
+static pmx_status failing_disengage(pmx_firewall *self) {
+    ((failing_fw *)self->impl)->engaged = false;
+    return PMX_OK;
+}
+static bool failing_is_engaged(pmx_firewall *self) {
+    return ((failing_fw *)self->impl)->engaged;
+}
+static bool failing_requires_priv(pmx_firewall *self) { (void)self; return true; }
+static void failing_destroy(pmx_firewall *self) {
+    if (self != NULL) { free(self->impl); free(self); }
+}
+static pmx_firewall *failing_fw_create(void) {
+    pmx_firewall *fw = (pmx_firewall *)calloc(1, sizeof(*fw));
+    failing_fw *impl = (failing_fw *)calloc(1, sizeof(*impl));
+    if (fw == NULL || impl == NULL) { free(fw); free(impl); return NULL; }
+    fw->name = "failing";
+    fw->impl = impl;
+    fw->engage = failing_engage;
+    fw->disengage = failing_disengage;
+    fw->is_engaged = failing_is_engaged;
+    fw->requires_privilege = failing_requires_priv;
+    fw->destroy = failing_destroy;
+    return fw;
+}
+
 int main(void) {
     pmx_log_set_level(PMX_LOG_OFF);
 
@@ -120,6 +163,43 @@ int main(void) {
     CHECK(pmx_lockdown_arm(ld5) != PMX_OK);
     CHECK_EQ_INT(pmx_lockdown_get_state(ld5), PMX_LD_FAILED_OPEN);
     pmx_lockdown_destroy(ld5);
+
+    /* The realistic version of the same hazard: a firewall that EXISTS but
+     * cannot enforce (real WFP without Administrator). Arming, and tripping
+     * on health failures, must both report FAILED_OPEN rather than a
+     * reassuring "blocking" — otherwise the UI shows a red shield while
+     * nothing is blocked. */
+    pmx_firewall *bad = failing_fw_create();
+    CHECK(bad != NULL);
+    if (bad != NULL) {
+        pmx_lockdown_policy fp;
+        pmx_lockdown_policy_defaults(&fp);
+        fp.mode = PMX_LOCKDOWN_FAIL_CLOSED;
+        fp.block_until_verified = true;
+        pmx_lockdown *ld6 = pmx_lockdown_create(&fp, bad);
+        CHECK(ld6 != NULL);
+        CHECK(pmx_lockdown_arm(ld6) != PMX_OK);
+        CHECK(!bad->is_engaged(bad));
+        CHECK_EQ_INT(pmx_lockdown_get_state(ld6), PMX_LD_FAILED_OPEN);
+        pmx_lockdown_destroy(ld6);
+
+        /* And via the on_health TRIP path: start optimistic, then fail. */
+        fp.block_until_verified = false;
+        pmx_lockdown *ld7 = pmx_lockdown_create(&fp, bad);
+        CHECK(ld7 != NULL);
+        pmx_lockdown_arm(ld7); /* engage fails -> FAILED_OPEN */
+        /* Force the state machine into ARMED_HEALTHY so the trip branch runs. */
+        pmx_lockdown_on_health(ld7, true, &changed);
+        pmx_lockdown_on_health(ld7, true, &changed);
+        CHECK_EQ_INT(pmx_lockdown_get_state(ld7), PMX_LD_ARMED_HEALTHY);
+        pmx_lockdown_on_health(ld7, false, &changed);
+        pmx_lockdown_on_health(ld7, false, &changed);
+        /* Tripped, engage failed -> must NOT claim to be blocking. */
+        CHECK_EQ_INT(pmx_lockdown_get_state(ld7), PMX_LD_FAILED_OPEN);
+        CHECK(!bad->is_engaged(bad));
+        pmx_lockdown_destroy(ld7);
+        bad->destroy(bad);
+    }
 
     fw->destroy(fw);
     return pmx_test_report();

@@ -207,6 +207,59 @@ int main(void) {
     }
     remove(path);
 
+    /* ---- a corrupt sealed container is rejected, never half-loaded -----
+     * The engine keys its "don't clobber the user's profile" guard off this
+     * result, so it matters that a damaged file fails loudly rather than
+     * looking like an empty or partly-parsed profile. */
+    {
+        pmx_profile a;
+        pmx_profile_seed_defaults(&a);
+        CHECK(pmx_profile_save(&a, path) == PMX_OK);
+        size_t flen = 0;
+        unsigned char *raw = read_all(path, &flen);
+        CHECK(raw != NULL && flen > 20);
+        if (raw != NULL) {
+            /* (a) declared payload length longer than the file */
+            unsigned char *bad = (unsigned char *)malloc(flen);
+            CHECK(bad != NULL);
+            if (bad != NULL) {
+                memcpy(bad, raw, flen);
+                bad[12] = 0xFF; bad[13] = 0xFF; bad[14] = 0xFF; bad[15] = 0x7F;
+                FILE *f = fopen(path, "wb");
+                if (f != NULL) { fwrite(bad, 1, flen, f); fclose(f); }
+                pmx_profile b;
+                pmx_profile_init(&b);
+                CHECK(pmx_profile_load(&b, path) == PMX_ERR_PARSE);
+                pmx_profile_free(&b);
+
+                /* (b) unknown container version */
+                memcpy(bad, raw, flen);
+                bad[8] = 0x63; /* version 99 */
+                f = fopen(path, "wb");
+                if (f != NULL) { fwrite(bad, 1, flen, f); fclose(f); }
+                pmx_profile c2;
+                pmx_profile_init(&c2);
+                CHECK(pmx_profile_load(&c2, path) == PMX_ERR_PARSE);
+                pmx_profile_free(&c2);
+
+                /* (c) intact header, corrupt ciphertext -> decrypt must fail,
+                 *     and must be reported as CRYPTO, not silently empty. */
+                memcpy(bad, raw, flen);
+                bad[flen - 1] ^= 0xFF;
+                f = fopen(path, "wb");
+                if (f != NULL) { fwrite(bad, 1, flen, f); fclose(f); }
+                pmx_profile d;
+                pmx_profile_init(&d);
+                CHECK(pmx_profile_load(&d, path) == PMX_ERR_CRYPTO);
+                pmx_profile_free(&d);
+                free(bad);
+            }
+            free(raw);
+        }
+        pmx_profile_free(&a);
+    }
+    remove(path);
+
     /* ---- a legacy plaintext profile is migrated to sealed on load ----- */
     {
         pmx_profile a;

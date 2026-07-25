@@ -53,6 +53,17 @@ bool pmx_nat_find(pmx_nat *n, pmx_port src_port, uint64_t now_ms,
 
 void pmx_nat_remove(pmx_nat *n, pmx_port src_port);
 
+/* Mark a flow's relay connection as finished WITHOUT dropping the mapping.
+ *
+ * Deleting it outright would be a leak: the application's socket can still be
+ * open (it is only learning about the close now), and the redirect layer
+ * rewrites a packet only when pmx_nat_find hits — so the next packet it sends
+ * would egress DIRECT to the real destination, from the real source IP. A
+ * closed entry therefore keeps matching (traffic keeps going to the relay,
+ * which refuses it) but becomes reclaimable, so the table is not wedged by dead
+ * flows and pmx_nat_add can still fail closed rather than evict a LIVE one. */
+void pmx_nat_mark_closed(pmx_nat *n, pmx_port src_port);
+
 /* Drop everything older than the TTL. Returns how many were dropped. */
 size_t pmx_nat_expire(pmx_nat *n, uint64_t now_ms);
 

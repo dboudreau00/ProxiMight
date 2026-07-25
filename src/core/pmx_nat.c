@@ -6,6 +6,11 @@
 
 typedef struct nat_slot {
     bool used;
+    /* The relay side of this flow has finished. The mapping is KEPT (so late
+     * packets from the app are still rewritten to the relay instead of leaking
+     * straight to the real destination) but the slot may be reclaimed under
+     * pressure ahead of any live flow. */
+    bool closed;
     pmx_nat_entry e;
 } nat_slot;
 
@@ -84,8 +89,10 @@ pmx_status pmx_nat_add(pmx_nat *n, uint32_t src_addr, pmx_port src_port,
          * egress DIRECT to the real destination — a silent proxy bypass. When
          * the table is full of live flows we fail closed (PMX_ERR_STATE) so the
          * caller blocks the NEW connection instead of un-proxying an old one.
-         * Dead flows are removed via pmx_nat_remove when their relay connection
-         * ends, so this only bites above `capacity` genuinely-concurrent flows. */
+         * Finished flows are marked via pmx_nat_mark_closed when their relay
+         * connection ends — they keep matching (so late packets from the app are
+         * still rewritten rather than leaking direct) but become reclaimable, so
+         * this only bites above `capacity` genuinely-concurrent LIVE flows. */
         nat_slot *reclaim = NULL;
         for (size_t i = 0; i < n->capacity; i++) {
             if (!n->slots[i].used) {
@@ -94,7 +101,9 @@ pmx_status pmx_nat_add(pmx_nat *n, uint32_t src_addr, pmx_port src_port,
                 n->count++;
                 break;
             }
-            if (expired(n, &n->slots[i], now_ms) &&
+            /* Reclaimable = expired, or a flow whose relay side already
+             * finished. Never a live one. */
+            if ((expired(n, &n->slots[i], now_ms) || n->slots[i].closed) &&
                 (reclaim == NULL ||
                  n->slots[i].e.created_ms < reclaim->e.created_ms)) {
                 reclaim = &n->slots[i];
@@ -110,6 +119,7 @@ pmx_status pmx_nat_add(pmx_nat *n, uint32_t src_addr, pmx_port src_port,
     }
 
     slot->used = true;
+    slot->closed = false; /* reused slot starts live */
     slot->e.src_addr = src_addr;
     slot->e.src_port = src_port;
     slot->e.orig_dst_addr = orig_dst_addr;
@@ -137,6 +147,18 @@ bool pmx_nat_find(pmx_nat *n, pmx_port src_port, uint64_t now_ms,
     return ok;
 }
 
+void pmx_nat_mark_closed(pmx_nat *n, pmx_port src_port) {
+    if (n == NULL || src_port == 0) {
+        return;
+    }
+    pmx_mutex_lock(n->mutex);
+    nat_slot *slot = find_slot(n, src_port);
+    if (slot != NULL) {
+        slot->closed = true;
+    }
+    pmx_mutex_unlock(n->mutex);
+}
+
 void pmx_nat_remove(pmx_nat *n, pmx_port src_port) {
     if (n == NULL) {
         return;
@@ -145,6 +167,7 @@ void pmx_nat_remove(pmx_nat *n, pmx_port src_port) {
     nat_slot *slot = find_slot(n, src_port);
     if (slot != NULL) {
         slot->used = false;
+        slot->closed = false;
         memset(&slot->e, 0, sizeof(slot->e));
         if (n->count > 0) {
             n->count--;
@@ -162,6 +185,7 @@ size_t pmx_nat_expire(pmx_nat *n, uint64_t now_ms) {
     for (size_t i = 0; i < n->capacity; i++) {
         if (n->slots[i].used && expired(n, &n->slots[i], now_ms)) {
             n->slots[i].used = false;
+            n->slots[i].closed = false;
             memset(&n->slots[i].e, 0, sizeof(n->slots[i].e));
             if (n->count > 0) {
                 n->count--;

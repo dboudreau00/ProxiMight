@@ -55,8 +55,10 @@ int main(void) {
         CHECK(strstr(big, "0123456789") != NULL);
     }
 
-    /* Same shape with NO capture buffer: the non-redirected path must still run
-     * the child to completion. (Output to NUL so it can't pollute ctest logs.) */
+    /* Coverage (NOT a regression guard — this one passes against the old code
+     * too, because with out == NULL no pipe is created and there is no
+     * back-pressure to deadlock on). It exists to keep the non-redirected path
+     * exercised. Output to NUL so it can't pollute ctest logs. */
     code = -1;
     st = pmx_proc_run("cmd.exe /c \"for /L %i in (1,1,300) do @echo "
                       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" >NUL",

@@ -77,7 +77,25 @@ int main(void) {
         CHECK(pmx_nat_find(small, 101, 2000, &e));
         CHECK(!pmx_nat_find(small, 102, 2000, &e));
 
-        /* A removed flow (its relay connection ended) frees a slot immediately. */
+        /* A flow whose relay side ENDED must keep its mapping — the app's socket
+         * may still be open, and the redirect layer rewrites only on a find()
+         * hit, so dropping it here would send the next packet DIRECT to the real
+         * destination. It must still be reclaimable under pressure, though. */
+        pmx_nat_mark_closed(small, 100);
+        CHECK(pmx_nat_find(small, 100, 2000, &e)); /* still rewritten! */
+        CHECK_EQ_INT(e.orig_dst_addr, IP(8, 8, 8, 8));
+        /* ...and being closed, its slot may now be taken by a new flow rather
+         * than the table failing closed. */
+        CHECK(pmx_nat_add(small, local, 104, IP(5, 5, 5, 5), 53, 2050) == PMX_OK);
+        CHECK(pmx_nat_find(small, 104, 2060, &e));
+        CHECK_EQ_INT(e.orig_dst_addr, IP(5, 5, 5, 5));
+        /* The reused slot is live again, so the table fails closed once more. */
+        CHECK(pmx_nat_add(small, local, 105, IP(6, 6, 6, 6), 53, 2070) ==
+              PMX_ERR_STATE);
+        pmx_nat_remove(small, 104);
+        CHECK(pmx_nat_add(small, local, 100, IP(8, 8, 8, 8), 53, 2080) == PMX_OK);
+
+        /* An explicit remove still frees a slot immediately. */
         pmx_nat_remove(small, 100);
         CHECK(pmx_nat_add(small, local, 102, IP(9, 9, 9, 9), 53, 2100) == PMX_OK);
         CHECK(pmx_nat_find(small, 102, 2200, &e));
