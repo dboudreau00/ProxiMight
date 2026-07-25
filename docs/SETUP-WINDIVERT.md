@@ -203,8 +203,9 @@ work, regardless of what the log says.
 
 Flip `caps.real` to `true` in `src/backend/windows/backend_windivert.c` (one
 line, next to `caps.can_block`), rebuild, and the "not redirecting real traffic"
-banner retires itself. Record what you saw in `Continue.md` §10 — the whole point
-of that section is that claims there are backed by observation.
+banner retires itself. Record what you actually saw — in `CHANGELOG.md` and in
+the "Known issues" list of `docs/PRIVACY-SECURITY.md` — because the value of
+those documents is that every claim in them is backed by an observation.
 
 If anything looks wrong at any point, press **Stop** or close the window. That is
 the entire recovery procedure.

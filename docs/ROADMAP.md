@@ -165,8 +165,8 @@ so silently un-proxying — an active connection. See `docs/PRIVACY-SECURITY.md`
 ### Remaining for Phase 1c to be "done"
 - Confirm the rewrite on a live elevated run; flip `caps.real`. **Everything it
   depends on is now built, tested and twice-reviewed** — this is the one step
-  left, and it needs a human at an elevated prompt (see `Continue.md` §13 for the
-  low-risk procedure).
+  left, and it needs a human at an elevated prompt (see
+  `docs/SETUP-WINDIVERT.md` for the low-risk procedure).
 - IPv6, and UDP (SOCKS5 UDP associate).
 
 **Resource semantics settled (2026-07-25).** The NAT table never evicts a live

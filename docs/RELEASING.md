@@ -38,8 +38,9 @@ Before tagging, check the claims:
 - Did anything in `docs/PRIVACY-SECURITY.md` get fixed since the last tag? The
   "Known limitations" section of `CHANGELOG.md` must match reality, not
   intentions.
-- `Continue.md` §10 is the ledger of verified-versus-not. If a claim is not in
-  the verified list, do not put it in the release notes.
+- Keep a ledger of what is **verified by observation** versus merely
+  implemented, and do not put anything from the second list into the release
+  notes. `docs/PRIVACY-SECURITY.md` is the public version of that ledger.
 
 The version string in `include/proximight/pmx.h` carries the suffix too — drop
 `-alpha` only when the wire test in `docs/SETUP-WINDIVERT.md` has passed.

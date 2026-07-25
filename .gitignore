@@ -45,3 +45,6 @@ Desktop.ini
 /local/
 *.local.json
 proximight-config/
+
+# --- Local working notes, deliberately not published ---
+/Continue.md
