@@ -12,9 +12,9 @@ rules you write — with a lockdown kill-switch designed to fail closed.
 
 <br>
 
-<img src="docs/screenshots/dashboard.png" width="880" alt="ProxiMight dashboard, running on the simulated backend">
+<img src="docs/screenshots/connections.gif" width="820" alt="ProxiMight routing each app live: Proxy, Direct, and Block verdicts appearing per connection">
 
-<sub>The dashboard on the built-in simulated backend — the full rule/chain/lockdown pipeline against demo traffic, no driver required.</sub>
+<sub>Live on the built-in simulated backend — each app's connection resolved to <b>Proxy</b> (single or via a chain), <b>Direct</b>, or <b>Block</b>, no driver required.</sub>
 
 </div>
 
@@ -57,7 +57,7 @@ redirecting real traffic" honesty is built into the UI, not hidden.</sub>
 
 <table>
   <tr>
-    <td width="50%"><b>Connections</b> — every app's verdict, live: <code>Proxy</code> (single or via a chain), <code>Direct</code>, or <code>Block</code>.<br><img src="docs/screenshots/connections.png" alt="Live connections with per-app verdicts"></td>
+    <td width="50%"><b>Dashboard</b> — engine state, live counters, and recent activity at a glance.<br><img src="docs/screenshots/dashboard.png" alt="Dashboard"></td>
     <td width="50%"><b>Rules</b> — match by app / host / port; ordered, first-match-wins, drag to reorder, with a Default rule.<br><img src="docs/screenshots/rules.png" alt="Proxification rules"></td>
   </tr>
   <tr>
