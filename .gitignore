@@ -39,7 +39,10 @@ Desktop.ini
 # --- Vendor SDKs the user supplies themselves ---
 # Never bundled: the driver must be downloaded and signature-verified by whoever
 # runs it, and WinDivert is LGPL/GPL. See docs/SETUP-WINDIVERT.md.
-/third_party/windivert/
+# Ignore ALL of third_party/, not just one subfolder name: a release unzips to a
+# versioned dir (e.g. WinDivert-2.2.2-A/) that a narrower rule would leave
+# exposed, and nothing under third_party/ is ever meant to be committed.
+/third_party/
 
 # --- Local config / runtime state (never commit user profiles or secrets) ---
 /local/
