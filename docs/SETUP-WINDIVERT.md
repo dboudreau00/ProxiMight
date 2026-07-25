@@ -198,6 +198,41 @@ work, regardless of what the log says.
 | `[relay] no destination registered for source port N` | The network layer redirected a flow the socket layer never registered — a genuine bug worth reporting. |
 | `redirecting` appears but no `established` | The rewrite reached the relay but the proxy handshake failed — check the proxy, then the checker. |
 | `redirecting` + `established` but curl hangs | The reply path is not being rewritten back. **This is the interesting failure** — it is what the experiment is really testing. |
+| `WinDivert service failed to start … the system cannot find the file specified` (in Event Viewer → System), even though the `.sys` is present | The kernel is **refusing to load the driver**, not literally missing it. See below. |
+
+### The driver won't load at all (Memory Integrity / driver blocklist)
+
+On a modern Windows 11 machine the most likely wall you hit is not a ProxiMight
+bug — it is Windows refusing to load WinDivert. WinDivert is on Microsoft's
+**vulnerable-driver blocklist** (malware abused it), and **Memory Integrity**
+(Core isolation / HVCI) blocks exactly this class of driver. Symptoms:
+
+- ProxiMight logs `WinDivertOpen failed (error 2)` — with the improved messages,
+  it will say the driver was *rejected*, not that files are missing.
+- Event Viewer → *Windows Logs → System* shows `Service Control Manager` event
+  **7000**: *"The WinDivert service failed to start … The system cannot find the
+  file specified"* — with the `.sys` sitting right there beside the exe.
+
+Confirm the posture (PowerShell):
+
+```bash
+(Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard).SecurityServicesRunning   # 2 = Memory Integrity on
+(Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Config').VulnerableDriverBlocklistEnable                  # 1 = blocklist on
+```
+
+To run the experiment you have to relax that, which is a **real, deliberate
+security downgrade** — WinDivert is blocklisted for a reason:
+
+1. *Settings → Privacy & security → Windows Security → Device security → Core
+   isolation → **Memory integrity: Off***, then **reboot**.
+2. If it still fails, the vulnerable-driver blocklist is also blocking it; that
+   is harder to disable and tied to Smart App Control on Win11.
+3. Run the test, then **turn Memory Integrity back on**.
+
+The cleaner alternative is a throwaway **VM without Core isolation**. And note
+the implication: many of your *users* will have Memory Integrity on too, so real
+redirection may simply be unavailable to them without the same trade-off. That
+is part of why this backend is honestly labelled unproven.
 
 ### If it works
 

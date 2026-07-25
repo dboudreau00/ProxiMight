@@ -71,7 +71,10 @@ below has a regression test.
 
 - **Traffic redirection is unproven on the wire.** `caps.real == false` and the
   UI says so. The rewrite is implemented and unit-tested; no packet has been
-  observed. Procedure: `docs/SETUP-WINDIVERT.md`.
+  observed. Procedure: `docs/SETUP-WINDIVERT.md`. Note that on a modern Windows
+  11 machine, **Memory Integrity / the vulnerable-driver blocklist will refuse
+  to load WinDivert at all** — so the backend (and this test) may be unavailable
+  without relaxing that. See the troubleshooting section of `SETUP-WINDIVERT.md`.
 - **No real firewall enforcement.** Lockdown logs what it *would* block.
 - **Host-NAME rules cannot match** on the WinDivert backend, which reports
   numeric addresses only. The app now warns instead of failing silently.

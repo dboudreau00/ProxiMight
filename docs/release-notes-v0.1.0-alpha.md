@@ -31,6 +31,9 @@ Read this part. It is the difference between a tool and a promise.
   to a local relay and back) is implemented and unit-tested, but **no packet has
   ever been observed** going through it. `caps.real` is `false` and the UI says
   so. Procedure to verify: [`docs/SETUP-WINDIVERT.md`](docs/SETUP-WINDIVERT.md).
+  Heads up: on a modern Windows 11 machine, **Memory Integrity and the
+  vulnerable-driver blocklist refuse to load WinDivert**, so the real backend may
+  not run at all without relaxing that (a deliberate security trade-off).
 - 🔴 **The kill switch does not actually block.** Lockdown runs on a *stub*
   firewall that logs what it would block. Real WFP enforcement is next.
 - 🟠 **Host-NAME rules cannot match.** The backend sees numeric addresses only
