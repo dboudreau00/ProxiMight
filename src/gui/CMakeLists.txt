@@ -22,7 +22,11 @@ add_library(cimgui STATIC
     ${IMGUI_SOURCE_DIR}/imgui_widgets.cpp
     ${IMGUI_SOURCE_DIR}/imgui_demo.cpp
 )
-target_include_directories(cimgui PUBLIC ${CIMGUI_SOURCE_DIR} ${IMGUI_SOURCE_DIR})
+# SYSTEM: cimgui.h and the imgui headers are third-party. Without this their
+# warnings arrive inside every one of our translation units at /W4 (cimgui.h
+# alone produced ~50), which buries our own and makes PMX_WERROR unusable.
+target_include_directories(cimgui SYSTEM PUBLIC
+    ${CIMGUI_SOURCE_DIR} ${IMGUI_SOURCE_DIR})
 target_compile_definitions(cimgui PUBLIC
     "CIMGUI_API="
     "IMGUI_API="
@@ -60,10 +64,9 @@ set(PMX_GUI_CXX_SOURCES
 
 add_executable(proximight ${PMX_GUI_C_SOURCES} ${PMX_GUI_CXX_SOURCES})
 
-target_include_directories(proximight PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}
-    ${IMGUI_SOURCE_DIR}/backends
-)
+target_include_directories(proximight PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# imgui's own GLFW/OpenGL3 backend headers — third-party, same reasoning as above.
+target_include_directories(proximight SYSTEM PRIVATE ${IMGUI_SOURCE_DIR}/backends)
 
 target_link_libraries(proximight PRIVATE
     pmx::core

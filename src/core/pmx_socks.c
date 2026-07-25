@@ -1,5 +1,11 @@
 #include "proximight/pmx_socks.h"
 
+#include <stdio.h> /* sscanf — without this the call below is an implicit
+                    * declaration: a constraint violation since C99 that MSVC
+                    * only warns about, and calling a variadic function with no
+                    * visible prototype is undefined behaviour. clang/gcc reject
+                    * it outright, which would break this portable-core file on
+                    * the macOS/Linux path. */
 #include <string.h>
 #include <stdlib.h>
 

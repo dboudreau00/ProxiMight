@@ -7,6 +7,9 @@
 #include "pmx_test.h"
 #include "proximight/pmx_netpath.h"
 #include "proximight/pmx_log.h"
+#include "proximight/pmx_net.h" /* pmx_sleep_ms — implicitly declared without it,
+                                 * and the implicit "returns int" disagrees with
+                                 * the real void return. */
 
 #include <string.h>
 #include <stdio.h>
@@ -63,7 +66,15 @@ int main(void) {
     pmx_mtr_job *job = pmx_mtr_start("127.0.0.1", &fast);
     CHECK(job != NULL);
     if (job != NULL) {
+        /* Zeroed up front. pmx_mtr_done() only writes *out when it returns true
+         * and every read below is guarded by `done`, so this is not a real
+         * uninitialised use — but the compiler cannot see through that, and the
+         * resulting C4701 would fail the build under PMX_WERROR. Zeroing also
+         * means a future regression that returned true without filling the struct
+         * would show up as a failed CHECK rather than as stack garbage that
+         * happened to look plausible. */
         pmx_mtr_result ar;
+        memset(&ar, 0, sizeof(ar));
         bool done = false;
         for (int i = 0; i < 200 && !done; i++) { /* <= 10s */
             done = pmx_mtr_done(job, &ar);
