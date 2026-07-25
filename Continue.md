@@ -5,7 +5,12 @@ session (or a future you) can pick it up cold. It records not just *what* exists
 but *why*, what is genuinely verified versus merely written, and the traps that
 already cost time once.
 
-**Last updated:** 2026-07-24 · **Branch:** `phase1-windivert` · **HEAD:** `c355902`
+**Last updated:** 2026-07-25 · **Branch:** `phase1-windivert` · **HEAD:** `dee944a`
+
+> **Read §11 first if you are picking this up cold.** Everything that could be
+> finished *and verified* on a dev machine has been. What remains is gated on
+> things a session cannot do for you: an **elevated live-traffic run**, **macOS
+> hardware**, a **real VPN endpoint**, and an **external audit**.
 
 ---
 
@@ -38,8 +43,10 @@ and MTR hop analysis.
 
 ## 2. Current state at a glance
 
-- **10 commits**, ~111 tracked files, **~15,000 lines** of C/H/CPP
-- **14 CTest suites — all passing in both Debug and Release**
+- **18 commits**, 112 tracked files, **~16,300 lines** of C/H/CPP
+- **14 CTest suites — all passing in both Debug and Release**, now much denser
+  (e.g. `test_vpn` 117 checks, `test_protect` 55, `test_chain_failover` 49,
+  `test_rules` 46, `test_nat` 44)
 - GUI builds and runs; verified by screenshot on Dashboard, Rules, Settings,
   Connections, VPN, and Checker panels
 - Release binary: ~1.9 MB, windowed subsystem (no console flash)
@@ -297,11 +304,20 @@ These are principled, not accidental. Don't "fix" them without thought.
   unelevated → mapped to `PMX_ERR_PERMISSION`)
 - Lockdown genuinely trips to blocking when the configured proxy is unreachable
 - Both VPN config parsers; both status parsers; the process helper
-- **Profile sealing at rest (Windows/DPAPI).** `test_protect` covers the crypto
-  and the file layer; the release binary was run twice against a throwaway
-  `%APPDATA%`: run 1 seeded defaults and saved a `PMXSEAL`-magic file with no
-  `proxies`/`alice` cleartext; run 2 logged "Loaded profile … (sealed)" and
-  re-sealed on exit. Boots clean (no regression from the load-path changes).
+- **Profile sealing at rest (Windows/DPAPI).** `test_protect` covers the crypto,
+  the file layer, and corrupt-container handling; the release binary was run
+  twice against a throwaway `%APPDATA%`: run 1 seeded defaults and saved a
+  `PMXSEAL`-magic file with no `proxies`/`alice` cleartext; run 2 logged "Loaded
+  profile … (sealed)" and re-sealed on exit.
+- **The start-up rule audit**, end to end: launched with `--backend=platform`
+  against a hand-written profile, a `*.doubleclick.net` rule logged "will NEVER
+  match" and a bad port spec logged "invalid port spec", while a numeric
+  `10.*;192.168.*` rule correctly logged neither.
+- **Child-process capture over 4 KB** (`test_proc`) — the pipe-deadlock fix.
+- **Kill-switch mode transitions**, including a firewall double that fails to
+  engage (`test_chain_failover`), which is what real WFP does unelevated.
+- **VPN config-injection resistance** across four unrecognized inline tags plus
+  a mis-cased closing tag (`test_vpn`, 117 checks).
 
 ### NOT verified
 - **The packet rewrite on the wire.** Never run elevated against live traffic.
@@ -310,19 +326,37 @@ These are principled, not accidental. Don't "fix" them without thought.
 - **Anything on macOS** — scaffolds only, never compiled there
 - **The WFP firewall** — lockdown enforcement is still the stub
 - **HTTPS proxy** — not implemented
-- **No independent code review exists.** Two attempts to run an adversarial
-  multi-agent review both stalled (see §12).
+- **No EXTERNAL review exists.** Two adversarial multi-agent passes were run by
+  the author (2026-07-24 and 2026-07-25, the second auditing the first's diff),
+  and they found real bugs — but that is not an independent audit.
+- **The redirect path's teardown behaviour on the wire.** The NAT/close
+  semantics are now correct by construction and unit-tested, but no packet has
+  ever been observed. Fold this into the elevated run.
+- **OpenVPN management-socket auth** — known weakness, fix deliberately deferred
+  because it cannot be verified here (§11 #7).
 
 ---
 
 ## 11. Known gaps / roadmap
 
+**The four things a session cannot do for you** — these are what "not finished"
+now means, and none of them is a coding problem:
+
+| Blocked on | What it gates |
+|---|---|
+| **An elevated live-traffic run** | Confirming the packet rewrite → flipping `caps.real` (#1). Gates system-wide traffic on a real machine, so it must be a human decision. |
+| **A real VPN endpoint** | Authenticating OpenVPN's management socket (#7). The fix is known; it changes the one launch path that currently works and cannot be verified without a server. |
+| **macOS hardware** | The `pf`/`utun` backend and the NetworkExtension path (#8). Scaffolds have never been compiled. |
+| **An external reviewer** | #6. An author-run review — even an adversarial multi-agent one — is not an audit. |
+
 Priority order if you continue:
 
 1. **Confirm the packet rewrite** on an elevated run, then flip `caps.real` and
-   retire the banner (a one-line change). Procedure in `docs/SETUP-WINDIVERT.md`.
-   This is the true #1 but it needs Administrator + live traffic + a real proxy,
-   so it's a *you-drive-it* test, not an autonomous one.
+   retire the banner (a one-line change). Procedure in `docs/SETUP-WINDIVERT.md`,
+   safe procedure in §13. Needs Administrator + live traffic + a real proxy, so
+   it is a *you-drive-it* test. **Everything it depends on is now built, tested
+   and reviewed** — this is the single step between ProxiMight and being a real
+   proxifier.
 2. ✅ **Encrypt the profile at rest — DONE on Windows (DPAPI).** `pmx_protect`
    (seal/unseal + wipe) is the seam; `pmx_profile_save/load` writes a sealed
    `PMXSEAL` container and migrates legacy plaintext on load; the engine refuses
@@ -358,22 +392,45 @@ Priority order if you continue:
    capture is still the open feature.** The seeded profile dropped its dead
    `localhost`/`*.local` segments, with a test guarding against regression.
 
-   **Still open and worth a look:**
-   invalid port specs still enforce leniently (#8); checker cancellation and
-   per-address connect timeouts (#6); OpenVPN's unauthenticated management
-   socket and `pmx_proc_run`'s 4 KB pipe deadlock. Still no *external* review.
-7. macOS: `pf`+`utun` dev backend, then the NetworkExtension system extension
+   **A second review pass (2026-07-25) audited this session's own diff** —
+   four lenses (regressions, concurrency/lifetime, leaks/fail-open, test quality)
+   with every finding put through two independent refuters. It caught a
+   **regression introduced by the previous pass**: the relay close callback
+   deleted a flow's NAT entry immediately, but the app's socket can still be
+   open, and the redirect layer rewrites only on a `pmx_nat_find` hit — so the
+   next packet would have egressed DIRECT. Now `pmx_nat_mark_closed` keeps the
+   mapping matching while letting the slot be reclaimed. It also found three
+   weak tests (a `fw == NULL` lockdown case that could not reach the
+   engage-failure branches, missing sealed-container corruption coverage, and a
+   non-discriminating `pmx_proc_run` case) — all fixed. *Lesson worth keeping:
+   the review of the fixes was more valuable than the original review.*
+
+   **Still open:** OpenVPN's unauthenticated management socket (see the table
+   above — needs a real endpoint to verify), invalid port specs still enforcing
+   leniently (now warned about at start-up), and real host-name capture. Still
+   no *external* review.
+7. **Authenticate OpenVPN's management socket.** Any local process can connect
+   to `127.0.0.1:2534x` and `signal SIGTERM` your tunnel. The fix — random
+   secret in a pwfile, passed to `--management`, sent as the first line on
+   connect, deleted on teardown — is small but touches the one launch path known
+   to work, and cannot be verified without a real server. Do this when you can
+   test it.
+8. macOS: `pf`+`utun` dev backend, then the NetworkExtension system extension
    (requires Apple's special-approval entitlement).
 
 ---
 
 ## 12. Environment traps that already cost time
 
-- **The Workflow tool stalls here.** Two background runs (deep research at
-  kickoff, adversarial code review at the end) each launched agents that explored
-  for minutes, wrote 150–270 KB of transcript, then died **without ever emitting
-  structured output**. The journal only ever contained `"started"` lines. Don't
-  rely on it in this environment; do the work inline.
+- **Multi-agent review works now — but keep agents READ-ONLY.** The original
+  note here said the Workflow tool always stalled; that is **no longer true**
+  (2026-07-25: four review agents plus a refutation phase and a critic all
+  returned structured output, and caught a real regression). The one hard rule:
+  reviewer agents must not run `tools/build.ps1`/`ctest`, because concurrent
+  ninja invocations share `build/<preset>` and corrupt each other. Give them
+  read-only instructions and do the building yourself. Findings still need
+  independent verification — a couple of confidently-worded ones did not survive
+  a look at the actual control flow.
 - **Synthetic mouse clicks do not reach GLFW** (Windows foreground lock). To
   verify GUI changes: use `--panel=`/`--autostart` flags, find the window **by
   title**, force it topmost with `SetWindowPos(HWND_TOPMOST)` — `SetForegroundWindow`

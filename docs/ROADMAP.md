@@ -163,8 +163,18 @@ a flow's entry as soon as its relay connection ends) rather than evicting — an
 so silently un-proxying — an active connection. See `docs/PRIVACY-SECURITY.md`.
 
 ### Remaining for Phase 1c to be "done"
-- Confirm the rewrite on a live elevated run; flip `caps.real`.
+- Confirm the rewrite on a live elevated run; flip `caps.real`. **Everything it
+  depends on is now built, tested and twice-reviewed** — this is the one step
+  left, and it needs a human at an elevated prompt (see `Continue.md` §13 for the
+  low-risk procedure).
 - IPv6, and UDP (SOCKS5 UDP associate).
+
+**Resource semantics settled (2026-07-25).** The NAT table never evicts a live
+flow: it fails closed when full of live entries, reclaims free/expired/finished
+ones, and a flow whose relay side ended keeps its mapping (so late packets are
+still rewritten to the relay rather than leaking direct) while becoming
+reclaimable. The socket layer fails closed if relay/NAT registration fails. The
+flow inbox is bounded, and dropped flows are counted and surfaced.
 
 ## 🔜 Phase 2 — Windows kill-switch (WFP)
 

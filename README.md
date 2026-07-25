@@ -74,6 +74,19 @@ observes only; it does not proxy or block yet. Setup:
 > steers traffic to proxies you configure; the privacy you get is the privacy
 > those proxies provide. See [`docs/PRIVACY-SECURITY.md`](docs/PRIVACY-SECURITY.md).
 
+**Security posture, honestly.** The profile is sealed at rest (DPAPI on Windows),
+and the engine has been through two adversarial review passes — the second of
+which audited the first and caught a regression it had introduced. Those passes
+fixed real defects: a kill switch that silently stopped engaging after a mode
+change, config injection through unrecognized `.ovpn` inline blocks (which fed
+the kill-switch allowlist), a Winsock refcount race, and several ways the UI
+could claim a protection it was not providing. Every fix has a regression test.
+**None of that is an external audit**, and the redirect path has still never been
+observed on the wire — `caps.real` is `false` and the UI says so. Known
+weaknesses that are documented rather than hidden (host-name rules being
+unenforceable on WinDivert, OpenVPN's unauthenticated management socket) are in
+[`docs/PRIVACY-SECURITY.md`](docs/PRIVACY-SECURITY.md).
+
 ## Build
 
 You need a C/C++17 toolchain, CMake ≥ 3.24, and (first configure only) internet
