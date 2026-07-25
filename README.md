@@ -10,6 +10,12 @@ rules you write — with a lockdown kill-switch designed to fail closed.
 
 `unaudited · pre-alpha · redirection unproven on the wire · not for protecting anything you can't afford to lose`
 
+<br>
+
+<img src="docs/screenshots/dashboard.png" width="880" alt="ProxiMight dashboard, running on the simulated backend">
+
+<sub>The dashboard on the built-in simulated backend — the full rule/chain/lockdown pipeline against demo traffic, no driver required.</sub>
+
 </div>
 
 ---
@@ -43,6 +49,30 @@ write **per profile**.
   first load. See [`docs/PRIVACY-SECURITY.md`](docs/PRIVACY-SECURITY.md).
 - **A GUI that isn't an afterthought** — light & dark themes, drag-and-drop rule
   ordering, custom chain-link iconography, and a connections/log view.
+
+## Screenshots
+
+<sub>Dark theme, running on the simulated backend with a demo profile. The "not
+redirecting real traffic" honesty is built into the UI, not hidden.</sub>
+
+<table>
+  <tr>
+    <td width="50%"><b>Connections</b> — every app's verdict, live: <code>Proxy</code> (single or via a chain), <code>Direct</code>, or <code>Block</code>.<br><img src="docs/screenshots/connections.png" alt="Live connections with per-app verdicts"></td>
+    <td width="50%"><b>Rules</b> — match by app / host / port; ordered, first-match-wins, drag to reorder, with a Default rule.<br><img src="docs/screenshots/rules.png" alt="Proxification rules"></td>
+  </tr>
+  <tr>
+    <td><b>Proxy servers</b> — SOCKS4/4a/5 and HTTP CONNECT, per-server auth, one-click Test.<br><img src="docs/screenshots/proxies.png" alt="Proxy servers"></td>
+    <td><b>Proxy chains</b> — route through several proxies in sequence; reorder or fail over hops.<br><img src="docs/screenshots/chains.png" alt="Proxy chains"></td>
+  </tr>
+  <tr>
+    <td><b>Proxy checker</b> — reachability, handshake, latency, ICMP ping, plus an MTR-style path with per-hop loss.<br><img src="docs/screenshots/checker.png" alt="Proxy checker and network path"></td>
+    <td><b>VPN tunnels</b> — import OpenVPN / WireGuard configs as the overarching tunnel; keys are never copied.<br><img src="docs/screenshots/vpn.png" alt="VPN tunnels"></td>
+  </tr>
+  <tr>
+    <td><b>Lockdown</b> — a fail-closed kill-switch: fail closed / fail to backup / fail open, with hysteresis.<br><img src="docs/screenshots/lockdown.png" alt="Lockdown kill-switch"></td>
+    <td><b>Settings</b> — profile, demo traffic, checker defaults, and the vendor VPN client paths.<br><img src="docs/screenshots/settings.png" alt="Settings"></td>
+  </tr>
+</table>
 
 ## Honest status
 

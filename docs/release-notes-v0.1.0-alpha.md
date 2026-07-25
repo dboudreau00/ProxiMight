@@ -5,6 +5,10 @@ This first tag is honest about where it is: ProxiMight **sees and blocks** real
 per-application connections today. It does not yet **redirect** them to a proxy
 on any verified basis.
 
+![ProxiMight connections view](docs/screenshots/connections.png)
+
+<sub>Live per-app verdicts on the simulated backend — Proxy (single or via a chain), Direct, and Block.</sub>
+
 ---
 
 ## What works
