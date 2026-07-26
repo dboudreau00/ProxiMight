@@ -66,8 +66,18 @@ if(WIN32)
     # at it) and re-run CMake. See docs/SETUP-WINDIVERT.md.
     set(PMX_WINDIVERT_DIR "${CMAKE_SOURCE_DIR}/third_party/windivert"
         CACHE PATH "Root of an extracted WinDivert SDK")
+    # Accept every layout a WinDivert zip actually arrives in, and every dir a
+    # user plausibly points PMX_WINDIVERT_DIR at. The official release keeps the
+    # header in include/ and the .lib in x64/, so pointing at the x64 dir (which
+    # SETUP-WINDIVERT.md used to suggest) found the library, missed the header,
+    # and fell silently back to the stub backend — the least helpful possible
+    # failure. The `..` hints cover exactly that case.
     find_path(WINDIVERT_INCLUDE_DIR windivert.h
-        HINTS "${PMX_WINDIVERT_DIR}" "${PMX_WINDIVERT_DIR}/include"
+        HINTS "${PMX_WINDIVERT_DIR}"
+              "${PMX_WINDIVERT_DIR}/include"
+              "${PMX_WINDIVERT_DIR}/x64"
+              "${PMX_WINDIVERT_DIR}/.."
+              "${PMX_WINDIVERT_DIR}/../include"
         NO_DEFAULT_PATH)
     find_library(WINDIVERT_LIBRARY NAMES WinDivert
         HINTS "${PMX_WINDIVERT_DIR}" "${PMX_WINDIVERT_DIR}/x64"
@@ -92,8 +102,25 @@ if(WIN32)
             endif()
         endforeach()
     else()
-        message(STATUS "WinDivert SDK not found -> using the stub backend "
-                       "(see docs/SETUP-WINDIVERT.md to enable real monitoring)")
+        # Say WHICH half is missing. Finding one and not the other used to look
+        # identical to finding neither, which sent people hunting through a
+        # directory that was fine.
+        if(WINDIVERT_LIBRARY AND NOT WINDIVERT_INCLUDE_DIR)
+            message(WARNING
+                "WinDivert: found ${WINDIVERT_LIBRARY} but NOT windivert.h. "
+                "Point PMX_WINDIVERT_DIR at the EXTRACTED ROOT of the SDK (the "
+                "folder containing include/ and x64/), not at x64/ itself. "
+                "Falling back to the stub backend.")
+        elseif(WINDIVERT_INCLUDE_DIR AND NOT WINDIVERT_LIBRARY)
+            message(WARNING
+                "WinDivert: found windivert.h in ${WINDIVERT_INCLUDE_DIR} but no "
+                "WinDivert.lib. Make sure you extracted the x64 build. Falling "
+                "back to the stub backend.")
+        else()
+            message(STATUS "WinDivert SDK not found -> using the stub backend "
+                           "(see docs/SETUP-WINDIVERT.md to enable real monitoring)")
+        endif()
+        message(STATUS "  looked under: ${PMX_WINDIVERT_DIR}")
     endif()
 elseif(APPLE)
     target_link_libraries(proximight_core PUBLIC "-framework CoreFoundation")

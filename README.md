@@ -289,10 +289,31 @@ Out of the box ProxiMight runs on a **stub backend** — the full rule, chain an
 lockdown pipeline against generated traffic, so the whole app is usable and testable
 with no driver at all.
 
-For real per-application connections, supply the **WinDivert** SDK yourself. It is
-deliberately **not bundled**: it is a signed kernel driver under LGPLv3/GPLv3, and
-you should download and signature-verify your own copy so the trust chain stays
-yours. Setup, verification and a low-risk test procedure:
+For real per-application connections, supply the **WinDivert** SDK yourself —
+[github.com/basil00/WinDivert](https://github.com/basil00/WinDivert)
+([releases](https://github.com/basil00/WinDivert/releases), grab the **2.2.x x64**
+zip). It is deliberately **not bundled**: it is a signed kernel driver under
+LGPLv3/GPLv3, and you should download and signature-verify your own copy so the
+trust chain stays yours.
+
+Drop it in either layout — both are recognised — then rebuild:
+
+```
+third_party/windivert/windivert.h + WinDivert.lib + WinDivert.dll + WinDivert64.sys
+third_party/windivert/include/windivert.h + x64/WinDivert.{lib,dll} + x64/WinDivert64.sys
+```
+
+Elsewhere is fine too, as long as you point CMake at the **extracted root** (the
+folder containing `include/` and `x64/`, not `x64/` itself):
+
+```bash
+cmake --preset windows-release -DPMX_WINDIVERT_DIR="C:/path/to/WinDivert-2.2.2-A"
+```
+
+Confirm `-- WinDivert SDK found -> real per-app monitoring enabled` in the CMake
+output, and remember it **caches a failed search** — after moving files, re-run
+with `-U WINDIVERT_INCLUDE_DIR -U WINDIVERT_LIBRARY`. Then run elevated. Full
+procedure, verification and a low-risk live test:
 [`docs/SETUP-WINDIVERT.md`](docs/SETUP-WINDIVERT.md).
 
 > ⚠️ On a current Windows 11 machine, **Memory Integrity and the vulnerable-driver

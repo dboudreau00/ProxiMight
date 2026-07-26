@@ -30,8 +30,17 @@ Get-AuthenticodeSignature .\WinDivert.dll, .\WinDivert64.sys | Format-List Statu
 
 ## 3. Put it where CMake looks
 
-Extract so the tree looks roughly like this (CMake also accepts `include/`,
-`lib/`, `lib/x64/` layouts):
+CMake looks in `third_party/windivert/` by default. Four files matter — the
+header, the import library, the DLL and the **x64** driver:
+
+| File | What it is |
+|---|---|
+| `windivert.h` | header, compiled against |
+| `WinDivert.lib` | import library, linked |
+| `WinDivert.dll` | user-space library, loaded at run time |
+| `WinDivert64.sys` | the kernel driver itself, x64 |
+
+**The simplest thing that works** — flatten all four into one folder:
 
 ```
 ProxiMight/
@@ -43,11 +52,34 @@ ProxiMight/
       WinDivert64.sys
 ```
 
-Prefer a different location? Point CMake at it instead:
+**Or drop the extracted release in unchanged** — the official zip's own layout is
+recognised as-is:
+
+```
+ProxiMight/
+  third_party/
+    windivert/
+      include/windivert.h
+      x64/WinDivert.lib
+      x64/WinDivert.dll
+      x64/WinDivert64.sys
+```
+
+Keeping it elsewhere? Point CMake at the **extracted root** — the folder that
+*contains* `include/` and `x64/`:
 
 ```bash
-cmake --preset windows-debug -DPMX_WINDIVERT_DIR="C:/path/to/WinDivert-2.2.2-A/x64"
+cmake --preset windows-debug -DPMX_WINDIVERT_DIR="C:/path/to/WinDivert-2.2.2-A"
 ```
+
+> Earlier revisions of this page pointed that example at `.../x64`. That finds
+> `WinDivert.lib` but not `windivert.h`, so detection half-succeeded and the build
+> fell back to the stub backend with no obvious reason why. Both spellings work
+> now, and CMake says which half it is missing if only one turns up.
+
+Whichever layout you use, the build **stages `WinDivert.dll` and `WinDivert64.sys`
+next to the executable** for you — the driver has to sit beside the binary that
+opens it.
 
 ## 4. Re-run the build
 
