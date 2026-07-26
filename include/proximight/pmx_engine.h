@@ -41,6 +41,12 @@ typedef struct pmx_engine_status {
     /* Mirrors caps.host_names: false means flows only ever carry a numeric IP,
      * so rules whose host pattern needs a NAME can never match. */
     bool backend_host_names;
+    /* Mirrors caps.can_block. Distinct from backend_real, and the UI must not
+     * conflate them: the WinDivert backend blocks real connections for real
+     * while backend_real is still false, because "real" tracks whether the
+     * PROXY redirect has been proven on the wire. Telling that user they are on
+     * a simulation with demo traffic is wrong in the direction that matters. */
+    bool backend_can_block;
     char backend_name[PMX_MAX_LABEL];
     pmx_lockdown_state lockdown_state;
     uint64_t flows_total;

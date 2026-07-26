@@ -170,9 +170,11 @@ void panel_settings(gui_app *app) {
         gui_vspace(8 * s);
         gui_note(GUI_ICON_SHIELD,
                  "The platform backend needs the WinDivert SDK at build time and "
-                 "Administrator at run time. Today it observes real per-app "
-                 "connections and classifies them against your rules; it does not "
-                 "proxy or block yet. See docs/SETUP-WINDIVERT.md.",
+                 "Administrator at run time. It observes real per-app connections, "
+                 "classifies them against your rules, and genuinely BLOCKS the "
+                 "ones a Block rule matches. Proxy redirection is written but has "
+                 "never been observed on the wire, so a Proxy verdict fails closed "
+                 "instead of leaking out unproxied. See docs/SETUP-WINDIVERT.md.",
                  t->warn);
         gui_card_end();
     }

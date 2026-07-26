@@ -196,16 +196,38 @@ pmx_status pmx_profile_remove_proxy(pmx_profile *pf, pmx_id id) {
     }
     pf->proxy_count--;
 
-    /* Purge references from chains so nothing dangles. */
+    /* Fix up chains that referenced it — and the right fix depends on what the
+     * chain's hops MEAN.
+     *
+     * SEQUENTIAL: the hops are a path, so their number and order are the
+     * protection the user asked for. Compacting the deleted hop out would
+     * silently turn a 3-hop chain into a 2-hop one and quietly route traffic
+     * through less protection than requested — the exact under-proxying this
+     * project refuses elsewhere. Leave the reference dangling instead: the
+     * engine's resolver is already all-or-nothing on an unresolvable hop, so the
+     * flow fails closed, and the editor already renders it as "(missing proxy)"
+     * with a Remove button, so it is visible and fixable rather than silent.
+     * This mirrors how a rule pointing at the deleted proxy is handled below.
+     *
+     * REDUNDANCY: the hops are an unordered set of alternatives, so dropping one
+     * genuinely leaves a smaller-but-correct set. Compact it. */
     for (size_t c = 0; c < pf->chain_count; c++) {
         pmx_chain *ch = &pf->chains[c];
-        size_t w = 0;
-        for (size_t h = 0; h < ch->hop_count; h++) {
-            if (ch->hops[h] != id) {
-                ch->hops[w++] = ch->hops[h];
+        if (ch->mode == PMX_CHAIN_REDUNDANCY) {
+            size_t w = 0;
+            for (size_t h = 0; h < ch->hop_count; h++) {
+                if (ch->hops[h] != id) {
+                    ch->hops[w++] = ch->hops[h];
+                }
+            }
+            ch->hop_count = w;
+        } else {
+            for (size_t h = 0; h < ch->hop_count; h++) {
+                if (ch->hops[h] == id) {
+                    ch->hops[h] = PMX_ID_NONE;
+                }
             }
         }
-        ch->hop_count = w;
     }
     /* Flag rules that pointed at it as missing (validate() will surface it). */
     for (size_t r = 0; r < pf->rule_count; r++) {

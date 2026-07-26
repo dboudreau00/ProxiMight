@@ -5,12 +5,12 @@
 #define PROXIMIGHT_PMX_H
 
 #define PMX_VERSION_MAJOR 0
-#define PMX_VERSION_MINOR 1
+#define PMX_VERSION_MINOR 2
 #define PMX_VERSION_PATCH 0
 /* -alpha is load-bearing, not decoration: per-app traffic REDIRECTION has never
  * been observed on the wire (caps.real == false). Drop the suffix when the
  * WinDivert wire test in docs/SETUP-WINDIVERT.md passes. */
-#define PMX_VERSION_STRING "0.1.0-alpha"
+#define PMX_VERSION_STRING "0.2.0-alpha"
 #define PMX_APP_NAME "ProxiMight"
 
 #include "proximight/pmx_types.h"
@@ -19,6 +19,8 @@
 #include "proximight/pmx_net.h"
 #include "proximight/pmx_thread.h"
 #include "proximight/pmx_proxy.h"
+#include "proximight/pmx_socks.h"        /* SOCKS4/4a/5 codecs   */
+#include "proximight/pmx_http_connect.h" /* HTTP CONNECT + base64 */
 #include "proximight/pmx_rule.h"
 #include "proximight/pmx_chain.h"
 #include "proximight/pmx_profile.h"

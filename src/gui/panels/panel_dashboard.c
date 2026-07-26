@@ -60,13 +60,29 @@ void panel_dashboard(gui_app *app) {
 
     gui_vspace(14.0f * s);
 
+    /* Two different truths, and conflating them misleads in opposite directions.
+     * backend_real tracks whether PROXY redirection has been proven on the wire;
+     * it is false even on the WinDivert backend, which sees and blocks real
+     * connections for real. Telling that user they are watching "demo traffic"
+     * understates what is happening on their machine. */
     if (!es.backend_real) {
-        gui_note(GUI_ICON_ROUTE,
-                 "Simulated backend. ProxiMight is running on the stub backend: it "
-                 "exercises the full rule/chain/lockdown pipeline against demo "
-                 "traffic but does not yet redirect real OS connections. Wire up "
-                 "the WinDivert backend to proxify actual apps.",
-                 t->warn);
+        if (es.backend_can_block) {
+            gui_note(GUI_ICON_ROUTE,
+                     "Real connections, unproven proxying. These are actual "
+                     "per-app connections and Block rules genuinely drop them. "
+                     "What is NOT proven is redirection to a proxy: the rewrite "
+                     "has never been observed on the wire, so a Proxy verdict "
+                     "fails closed rather than leaking out unproxied.",
+                     t->warn);
+        } else {
+            gui_note(GUI_ICON_ROUTE,
+                     "Simulated backend. ProxiMight is running on the stub "
+                     "backend: it exercises the full rule/chain/lockdown pipeline "
+                     "against demo traffic but does not touch real OS "
+                     "connections. Wire up the WinDivert backend to proxify "
+                     "actual apps.",
+                     t->warn);
+        }
         gui_vspace(12.0f * s);
     }
 

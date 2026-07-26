@@ -2,6 +2,7 @@
 #include "proximight/pmx_chain.h"
 #include "proximight/pmx_lockdown.h"
 #include "proximight/pmx_log.h"
+#include "proximight/pmx_profile.h" /* the proxy-delete / chain-integrity case */
 
 #include <stdlib.h>
 #include <string.h>
@@ -199,6 +200,69 @@ int main(void) {
         CHECK(!bad->is_engaged(bad));
         pmx_lockdown_destroy(ld7);
         bad->destroy(bad);
+    }
+
+    /* Deleting a proxy must never silently SHORTEN a sequential chain.
+     *
+     * The hops of a sequential chain are a path: their number and order are the
+     * protection the user asked for. Compacting a deleted hop out would turn a
+     * 3-hop chain into a 2-hop one and route traffic through less protection than
+     * requested, with nothing said about it. The reference is left dangling so the
+     * resolver's all-or-nothing rule fails the flow closed and the editor shows a
+     * "(missing proxy)" hop. A redundancy chain is an unordered SET, so there
+     * compacting is the correct behaviour. */
+    {
+        pmx_profile pf;
+        pmx_profile_init(&pf);
+
+        pmx_proxy *px_a = pmx_profile_add_proxy(&pf);
+        pmx_proxy *px_b = pmx_profile_add_proxy(&pf);
+        pmx_proxy *px_c = pmx_profile_add_proxy(&pf);
+        CHECK(px_a != NULL && px_b != NULL && px_c != NULL);
+        if (px_a != NULL && px_b != NULL && px_c != NULL) {
+            pmx_id ia = px_a->id, ib = px_b->id, ic = px_c->id;
+
+            pmx_chain *seq = pmx_profile_add_chain(&pf);
+            CHECK(seq != NULL);
+            if (seq != NULL) {
+                seq->mode = PMX_CHAIN_SEQUENTIAL;
+                pmx_chain_add_hop(seq, ia);
+                pmx_chain_add_hop(seq, ib);
+                pmx_chain_add_hop(seq, ic);
+                CHECK_EQ_INT(seq->hop_count, 3);
+            }
+            pmx_chain *red = pmx_profile_add_chain(&pf);
+            CHECK(red != NULL);
+            if (red != NULL) {
+                red->mode = PMX_CHAIN_REDUNDANCY;
+                pmx_chain_add_hop(red, ia);
+                pmx_chain_add_hop(red, ib);
+                pmx_chain_add_hop(red, ic);
+                CHECK_EQ_INT(red->hop_count, 3);
+            }
+
+            CHECK(pmx_profile_remove_proxy(&pf, ib) == PMX_OK);
+
+            /* Sequential: same LENGTH, middle hop now unresolvable. */
+            seq = pmx_profile_find_chain(&pf, pf.chains[0].id);
+            CHECK(seq != NULL);
+            if (seq != NULL) {
+                CHECK_EQ_INT(seq->hop_count, 3);
+                CHECK_EQ_INT(seq->hops[0], ia);
+                CHECK_EQ_INT(seq->hops[1], PMX_ID_NONE);
+                CHECK_EQ_INT(seq->hops[2], ic);
+                CHECK(pmx_profile_find_proxy(&pf, seq->hops[1]) == NULL);
+            }
+            /* Redundancy: a set, so it legitimately shrinks. */
+            red = pmx_profile_find_chain(&pf, pf.chains[1].id);
+            CHECK(red != NULL);
+            if (red != NULL) {
+                CHECK_EQ_INT(red->hop_count, 2);
+                CHECK_EQ_INT(red->hops[0], ia);
+                CHECK_EQ_INT(red->hops[1], ic);
+            }
+        }
+        pmx_profile_free(&pf);
     }
 
     fw->destroy(fw);

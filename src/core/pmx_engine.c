@@ -48,6 +48,12 @@ struct pmx_engine {
     uint64_t last_health_submit_ms;
     pmx_id health_proxy_id;
 
+    /* Last allowlist actually pushed to lockdown, so rebuild_allowlist() can run
+     * every health tick (picking up profile edits) without re-applying — and on
+     * a real firewall, re-creating — identical filters each time. */
+    pmx_fw_endpoint allow_applied[PMX_MAX_ALLOWLIST];
+    size_t allow_applied_count;
+
     /* Set when a load found a profile file that exists but could not be read
      * (sealed for another user/machine, or corrupt). While set, saving is
      * refused so the working defaults never clobber the user's real file. A
@@ -57,6 +63,27 @@ struct pmx_engine {
 
 static void engine_bind_backend(pmx_engine *e, pmx_backend *b);
 static void engine_refresh_snapshot(pmx_engine *e);
+
+/* Push the user's checker settings to BOTH checkers — but strip the optional
+ * extras from the background health watcher.
+ *
+ * The interactive checker is a thing the user asked for, once, by pressing Test.
+ * The health watcher runs every health_interval_ms (4 s by default) for as long
+ * as lockdown is armed, and handing it the same options meant enabling the
+ * egress-IP check — documented as an opt-in, deliberate leak for a manual
+ * check — silently turned into an HTTP GET to a third-party IP-echo service
+ * roughly 900 times an hour. ICMP ping goes too: it is diagnostic colour for the
+ * checker panel, it does not traverse the proxy, and the kill switch does not
+ * need it. Reachability plus the proxy handshake is the whole question here.
+ *
+ * Both call sites go through this so the two can never drift apart again. */
+static void apply_check_opts(pmx_engine *e) {
+    pmx_checker_set_opts(e->checker, &e->profile.settings.check);
+    pmx_check_opts hopts = e->profile.settings.check;
+    hopts.measure_egress_ip = false;
+    hopts.measure_ping = false;
+    pmx_checker_set_opts(e->health_check, &hopts);
+}
 
 /* Warn about enabled rules that match on a host NAME while the active backend
  * only ever reports numeric addresses. Such a rule silently never fires: the
@@ -195,6 +222,7 @@ pmx_engine *pmx_engine_create(void) {
                 sizeof(e->status.backend_name));
     e->status.backend_real = e->backend->caps.real;
     e->status.backend_host_names = e->backend->caps.host_names;
+    e->status.backend_can_block = e->backend->caps.can_block;
     e->status.lockdown_state = PMX_LD_INACTIVE;
     PMX_LOGI("Engine created (backend '%s', firewall '%s')", e->backend->name,
              e->firewall ? e->firewall->name : "none");
@@ -261,8 +289,7 @@ pmx_status pmx_engine_load_profile(pmx_engine *e, const char *path) {
     e->profile = tmp; /* move ownership of the arrays */
     e->profile_locked = false;
     pmx_lockdown_set_policy(e->lockdown, &e->profile.lockdown);
-    pmx_checker_set_opts(e->checker, &e->profile.settings.check);
-    pmx_checker_set_opts(e->health_check, &e->profile.settings.check);
+    apply_check_opts(e);
     engine_refresh_snapshot(e);
     return PMX_OK;
 }
@@ -476,6 +503,19 @@ void pmx_engine_clear_events(pmx_engine *e) {
 
 /* ---- lifecycle: start/stop/pump --------------------------------------- */
 
+/* Recompute the firewall allowlist and pick the proxy the health watcher probes.
+ *
+ * Called from pmx_engine_start AND from the pump's health tick, because the user
+ * can edit the profile while the engine runs. Doing it only once at start left
+ * two holes: a VPN enabled after Start never reached the allowlist (so arming
+ * lockdown blocked the very tunnel the allowlist exists to protect), and if the
+ * probed proxy was deleted or disabled the watcher went silent — no probe, no
+ * pmx_lockdown_on_health call, so lockdown sat on its last verdict, usually
+ * "Armed — healthy", watching a proxy that no longer existed.
+ *
+ * The allowlist is only pushed down when it actually CHANGED: set_allowlist
+ * re-applies the firewall while engaged, and doing that every tick would thrash
+ * real WFP filters. */
 static void rebuild_allowlist(pmx_engine *e) {
     pmx_fw_endpoint eps[PMX_MAX_ALLOWLIST];
     size_t n = 0;
@@ -503,7 +543,12 @@ static void rebuild_allowlist(pmx_engine *e) {
             n++;
         }
     }
-    pmx_lockdown_set_allowlist(e->lockdown, eps, n);
+    if (n != e->allow_applied_count ||
+        (n > 0 && memcmp(eps, e->allow_applied, n * sizeof(eps[0])) != 0)) {
+        pmx_lockdown_set_allowlist(e->lockdown, eps, n);
+        memcpy(e->allow_applied, eps, n * sizeof(eps[0]));
+        e->allow_applied_count = n;
+    }
 
     /* Track which proxy the health watcher will probe (first enabled one). */
     e->health_proxy_id = PMX_ID_NONE;
@@ -524,8 +569,7 @@ pmx_status pmx_engine_start(pmx_engine *e) {
     if (e->running) {
         return PMX_OK;
     }
-    pmx_checker_set_opts(e->checker, &e->profile.settings.check);
-    pmx_checker_set_opts(e->health_check, &e->profile.settings.check);
+    apply_check_opts(e);
 
     pmx_backend_config cfg;
     pmx_backend_config_defaults(&cfg);
@@ -553,6 +597,7 @@ pmx_status pmx_engine_start(pmx_engine *e) {
     e->status.running = true;
     e->status.backend_active = true;
     e->status.backend_real = e->backend->caps.real;
+    e->status.backend_can_block = e->backend->caps.can_block;
     e->status.backend_host_names = e->backend->caps.host_names;
     pmx_strlcpy(e->status.backend_name, e->backend->name,
                 sizeof(e->status.backend_name));
@@ -629,11 +674,26 @@ void pmx_engine_pump(pmx_engine *e) {
                            : 4000;
         if (now - e->last_health_submit_ms >= (uint64_t)interval &&
             pmx_checker_pending(e->health_check) == 0) {
+            /* Pick up profile edits made since Start: a VPN that needs
+             * allowlisting, or a change to which proxy we should be probing. */
+            rebuild_allowlist(e);
             const pmx_proxy *hp =
                 pmx_profile_find_proxy(&e->profile, e->health_proxy_id);
+            e->last_health_submit_ms = now;
             if (hp != NULL) {
                 pmx_checker_submit(e->health_check, hp);
-                e->last_health_submit_ms = now;
+            } else {
+                /* No enabled proxy left to watch. Report UNHEALTHY rather than
+                 * simply not probing: staying silent leaves lockdown on its last
+                 * verdict — usually "Armed — healthy" — which claims a protection
+                 * whose subject no longer exists. A kill switch with nothing to
+                 * watch has failed, and must trip. */
+                bool changed = false;
+                pmx_lockdown_on_health(e->lockdown, false, &changed);
+                if (changed) {
+                    PMX_LOGW("[lockdown] no enabled proxy left to watch — "
+                             "treating the proxy path as DOWN.");
+                }
             }
         }
         pmx_check_result r;
@@ -683,6 +743,7 @@ pmx_status pmx_engine_set_backend(pmx_engine *e, pmx_backend *backend) {
                 sizeof(e->status.backend_name));
     e->status.backend_real = backend->caps.real;
     e->status.backend_host_names = backend->caps.host_names;
+    e->status.backend_can_block = backend->caps.can_block;
     audit_host_name_rules(e);
     return PMX_OK;
 }

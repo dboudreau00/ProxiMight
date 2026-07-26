@@ -4,11 +4,18 @@ All notable changes to ProxiMight. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [SemVer](https://semver.org/), with `0.x` meaning the API can still move.
 
-## [Unreleased]
+## [0.2.0-alpha] — 2026-07-25
 
 A whole-project validation pass: both presets built and tested, the GUI inspected
 by screenshot, and a multi-agent read-only audit whose high-severity findings were
 each re-verified by hand against the source before anything was changed.
+
+Minor rather than patch because behaviour changed in ways a user can observe (UDP
+now fails closed, NAT entries expire on idle rather than age, deleting a proxy
+leaves a sequential chain broken-but-visible instead of silently shorter) and the
+public surface grew (`pmx_engine_status.backend_can_block`, `gui_button_width`,
+`guix_set_window_icon`, `guix_set_titlebar_theme`). Still `-alpha`: redirection
+remains unproven on the wire, which is the only thing that lifts the suffix.
 
 ### Fixed — proxy-bypass paths in the redirect layer
 
@@ -38,6 +45,41 @@ none of them shipped as a live leak — but each was reachable the moment it did
   recycled, so a new connection elsewhere could inherit a still-live entry and be
   dragged into the relay and handed the previous flow's destination. The packet's
   destination must now match the one recorded.
+
+### Fixed — the kill switch could watch nothing and call it healthy
+
+- **The health watcher went silent when its proxy disappeared.** The proxy to
+  probe was chosen once, at Start, and never re-derived. Delete or disable it
+  while running and `pmx_profile_find_proxy` returned NULL, so no probe was
+  submitted, `pmx_lockdown_on_health` was never called, and lockdown sat on its
+  last verdict — normally "Armed — healthy" — indefinitely, reporting protection
+  for a proxy that no longer existed. It now re-derives each tick and, when there
+  is no enabled proxy left, reports the path **down**: a kill switch with nothing
+  to watch has failed and must trip.
+- **The VPN allowlist was equally frozen.** Same single call site, so a tunnel
+  enabled after Start never reached the allowlist — and arming lockdown then
+  blocked the very handshake the allowlist exists to protect. Rebuilt on the same
+  tick, and only pushed to the firewall when it actually changed, so real WFP
+  filters are not re-created every few seconds.
+- **The background watcher inherited the opt-in egress probe.** Both checkers
+  were handed the same options, so switching on the egress-IP check — documented
+  as a deliberate, one-off leak for a manual test — silently became an HTTP GET
+  to a third-party IP-echo service every health interval: roughly 900 requests an
+  hour at the 4 s default. The watcher now gets reachability and the proxy
+  handshake only; egress and ICMP ping are stripped.
+
+### Fixed — deleting a proxy silently shortened a chain
+
+A sequential chain's hops are a path, so their count and order *are* the
+protection requested. Deleting a proxy compacted it out of every chain, quietly
+turning a 3-hop chain into a 2-hop one and routing traffic through less
+protection than asked for — the under-proxying the project refuses everywhere
+else. Sequential chains now keep the reference dangling, exactly as a rule
+pointing at a deleted proxy already did: the resolver is all-or-nothing on an
+unresolvable hop so the flow fails closed, and the editor already rendered such a
+hop as "(missing proxy)" with a Remove button, so it is visible and fixable.
+Redundancy chains are an unordered *set*, so those still compact. Regression test
+added.
 
 ### Fixed — build integrity
 
@@ -88,6 +130,15 @@ No behaviour change; these were places the project promised more than it does.
   the state "Failing over". Both are *safe* — they block rather than leak — but
   they do not deliver continuity, and the mode's UI text now says so plainly.
 - README listed **HTTPS** among working proxy types; it returns `UNSUPPORTED`.
+- The dashboard banner and the Settings backend card described the WinDivert
+  backend as a **simulation showing demo traffic**, keyed off `caps.real`. But
+  `caps.real` tracks whether *proxying* has been proven on the wire, and that
+  backend sees and blocks real connections for real — so the warning understated
+  what was happening on the user's machine. `pmx_engine_status` now carries
+  `backend_can_block` so the two can be told apart, and each case gets its own
+  wording.
+- `pmx.h` claimed to "pull in the whole engine" while omitting `pmx_socks.h` and
+  `pmx_http_connect.h`.
 - `SECURITY.md` pointed at GitHub private vulnerability reporting with no
   fallback for when it is not switched on.
 - The blanket "every fix has a regression test" is now accurate about what the
