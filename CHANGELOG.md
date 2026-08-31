@@ -4,6 +4,44 @@ All notable changes to ProxiMight. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [SemVer](https://semver.org/), with `0.x` meaning the API can still move.
 
+## [2.0.2] — 2026-08-31
+
+A packaging release. The engine is unchanged; the shipped binary now matches
+what the release notes have always claimed it was. Full notes:
+[`docs/release-notes-v2.0.2.md`](docs/release-notes-v2.0.2.md).
+
+### Fixed — the release binary was not what it said it was
+
+Checking the imports before cutting a release showed the packaged exe
+contradicted `release-package-README.txt` on both counts:
+
+- It needed the **Visual C++ redistributable** (`VCRUNTIME140.dll` plus the
+  `api-ms-win-crt-*` UCRT set), while the notes promised "one file, no
+  dependencies, no VC++ redistributable".
+- It linked **`WinDivert.dll`**, because the release preset had been
+  configured on a machine where the SDK happened to be present. That binary
+  would not start without a driver DLL beside it, and shipping it would mean
+  redistributing an LGPLv3/GPLv3 kernel driver this project explicitly
+  refuses to bundle.
+
+### Added
+
+- **`PMX_STATIC_RUNTIME`** CMake option (OFF by default) to link the MSVC
+  runtime statically for packaging, leaving dev builds alone.
+- **A `windows-package` preset** that sets it and points `PMX_WINDIVERT_DIR`
+  at a nonexistent path, so the shipped build is simulated-backend-only *by
+  construction* rather than by accident of the build machine. Verified with
+  `dumpbin /DEPENDENTS`: Windows system DLLs only.
+
+### Changed
+
+- The README hero animation was recaptured on the redesigned interface; the
+  fourteen stills were regenerated for 2.0.1 but the GIF was not.
+- Removed the stale `docs/release-package-README.txt` (still describing
+  v0.2.0-alpha) in favour of the current root copy.
+- `CMakeLists.txt` carries the real project version, which had been left at
+  0.2.0 while `PMX_VERSION_STRING` moved on.
+
 ## [2.0.1] — 2026-08-31
 
 The interface redesign finished against the original reference rather than an

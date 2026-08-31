@@ -10,7 +10,7 @@ rules you write, per profile — behind a kill-switch designed to fail closed.
 
 *C11 core. Dear ImGui front-end. Chain-link by design.*
 
-[![version](https://img.shields.io/badge/version-2.0.1-blue)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-2.0.2-blue)](CHANGELOG.md)
 [![audit](https://img.shields.io/badge/external%20audit-none-red)](SECURITY.md)
 [![tests](https://img.shields.io/badge/CTest-16%2F16%20Debug%20%26%20Release-brightgreen)](tests)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)

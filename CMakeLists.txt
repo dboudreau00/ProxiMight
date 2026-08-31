@@ -1,10 +1,24 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ProxiMight
-    VERSION 0.2.0
+    VERSION 2.0.2
     DESCRIPTION "A per-application proxifier for Windows & macOS"
     LANGUAGES C CXX
 )
+
+# --------------------------------------------------------------------------- #
+#  Release packaging                                                          #
+# --------------------------------------------------------------------------- #
+# Link the CRT statically so the shipped binary really is the single file the
+# release notes promise. Without this the exe imports VCRUNTIME140.dll and the
+# UCRT api-ms-win-crt-* set, i.e. it needs the Visual C++ redistributable —
+# which the release README explicitly says it does not. OFF for ordinary dev
+# builds: /MT slows incremental linking and is irrelevant there.
+option(PMX_STATIC_RUNTIME "Link the MSVC runtime statically (release packaging)" OFF)
+if(PMX_STATIC_RUNTIME AND MSVC)
+    # Needs CMP0091 NEW, which cmake_minimum_required(3.24) already gives us.
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
 # --------------------------------------------------------------------------- #
 #  Global settings                                                            #

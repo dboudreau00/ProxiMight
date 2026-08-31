@@ -27,6 +27,17 @@
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
     },
     {
+      "name": "windows-package",
+      "displayName": "Windows • Release package (static CRT, no WinDivert)",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "PMX_STATIC_RUNTIME": "ON",
+        "PMX_WINDIVERT_DIR": "C:/nonexistent-windivert-do-not-bundle-a-driver"
+      },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
       "name": "macos-debug",
       "displayName": "macOS • Debug",
       "inherits": "base",
@@ -44,6 +55,7 @@
   "buildPresets": [
     { "name": "windows-debug",   "configurePreset": "windows-debug" },
     { "name": "windows-release", "configurePreset": "windows-release" },
+    { "name": "windows-package", "configurePreset": "windows-package" },
     { "name": "macos-debug",     "configurePreset": "macos-debug" },
     { "name": "macos-release",   "configurePreset": "macos-release" }
   ],

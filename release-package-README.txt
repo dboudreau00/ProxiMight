@@ -1,4 +1,4 @@
-ProxiMight v2.0.0  —  self-contained Windows x64 build
+ProxiMight v2.0.2  —  self-contained Windows x64 build
 ============================================================
 
 A per-application proxifier: force any app's traffic through the SOCKS/HTTP
