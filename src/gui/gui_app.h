@@ -70,6 +70,30 @@ typedef struct gui_app {
     char status_msg[PMX_MAX_MSG];
     uint64_t status_msg_until;
 
+    /* Connections view QoL: substring filter + verdict filter. */
+    char conn_filter[128];
+    int conn_verdict; /* 0 All, then PMX_VERDICT_* + 1 */
+
+    /* Rules panel "test a connection" tester. */
+    char test_app[96];
+    char test_host[256];
+    int test_port;
+
+    /* Machine-local preference, persisted in ui.json by gui_main. */
+    bool minimize_to_tray;
+
+    /* Dashboard sparklines: one sample per second of per-second flow rates,
+     * newest last. Shifted, not a ring — 96 floats/second is nothing. */
+#define GUI_HIST_CAP 96
+    float hist_total[GUI_HIST_CAP];
+    float hist_proxied[GUI_HIST_CAP];
+    float hist_direct[GUI_HIST_CAP];
+    float hist_blocked[GUI_HIST_CAP];
+    int hist_len;
+    uint64_t hist_next_ms;
+    uint64_t hist_prev[4]; /* last cumulative total/proxied/direct/blocked */
+    bool hist_primed;      /* first sample only seeds hist_prev */
+
     bool show_demo;
 
     /* Delete confirmation modal. */

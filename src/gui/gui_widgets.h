@@ -44,8 +44,10 @@ bool gui_toggle(const char *id, bool *value);
 
 /* A rounded pill. Colors are packed IM_COL32. */
 void gui_badge(const char *label, unsigned fill, unsigned text_col);
-/* A status pill: colored dot + label, tinted by `color` (RGBA float). */
+/* A status pill: bordered translucent chip with a colored dot + label. */
 void gui_status_pill(const char *label, const float color[4]);
+/* Same, with a soft expanding pulse ring on the dot while `live` is true. */
+void gui_status_pill_live(const char *label, const float color[4], bool live);
 
 /* Icon + heading title + optional dim subtitle. */
 void gui_section_header(gui_icon_id icon, const char *title,
@@ -54,6 +56,11 @@ void gui_section_header(gui_icon_id icon, const char *title,
 /* A stat tile (icon, big value, small label) of the given width. */
 void gui_stat_tile(gui_icon_id icon, const char *label, const char *value,
                    const float accent[4], float width);
+/* Same, plus a sparkline of `spark[0..spark_n)` along the tile's bottom.
+ * Pass spark == NULL (or spark_n < 2) for no sparkline. */
+void gui_stat_tile_spark(gui_icon_id icon, const char *label, const char *value,
+                         const float accent[4], float width, const float *spark,
+                         int spark_n);
 
 /* "(?)" that shows `text` on hover. */
 void gui_help_marker(const char *text);

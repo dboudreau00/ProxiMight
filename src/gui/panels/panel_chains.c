@@ -155,8 +155,21 @@ static void chain_editor(gui_app *app, pmx_chain *c) {
         gui_app_status(app, "Testing chain hops…");
     }
     igSameLine(0, 8 * s);
+    pmx_id duplicate_id = PMX_ID_NONE;
+    if (gui_secondary_button("Duplicate", GUI_ICON_PLUS)) {
+        duplicate_id = c->id;
+    }
+    igSameLine(0, 8 * s);
     if (gui_danger_button("Delete chain", GUI_ICON_TRASH)) {
         gui_app_request_delete(app, 2, c->id, c->label);
+    }
+    if (duplicate_id != PMX_ID_NONE) {
+        /* Last thing in the editor: this reallocates pf->chains and kills `c`. */
+        pmx_chain *nc = pmx_profile_duplicate_chain(pf, duplicate_id);
+        if (nc != NULL) {
+            app->sel_chain = nc->id;
+            gui_app_status(app, "Chain duplicated.");
+        }
     }
 }
 

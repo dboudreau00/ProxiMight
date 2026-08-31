@@ -4,6 +4,106 @@ All notable changes to ProxiMight. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [SemVer](https://semver.org/), with `0.x` meaning the API can still move.
 
+## [0.3.0-alpha] — 2026-08-30
+
+A quality-of-life pass plus a visual redesign, verified the way this project
+verifies things: 16/16 test suites in both presets, `PMX_WERROR=ON` clean in
+both, and every user-visible feature exercised against the running binary —
+panels screenshotted, the tray driven by real window messages, persistence
+round-tripped through actual restarts. Still `-alpha` for the same one reason
+as ever: redirection remains unproven on the wire.
+
+### Added — quality of life
+
+- **System tray.** A chain-link tray icon with Show / Start–Stop / Quit, a
+  tooltip that mirrors the engine state, and an optional
+  *minimize-to-tray* mode (Settings → General, off by default). While hidden
+  the app keeps pumping the engine at ~25 Hz but builds no frames. The icon
+  survives an Explorer restart, and if it cannot be installed the minimize
+  behaviour stays normal rather than stranding the window. The window title
+  now says when it is proxifying, so the taskbar tells the truth at a glance.
+- **The UI remembers itself.** Theme, last panel, window size/position/
+  maximized state, log auto-scroll and the tray preference persist in a plain
+  `ui.json` beside the profile — deliberately *not* in the sealed profile,
+  because a machine-local convenience must survive a profile swap and load
+  even when the profile cannot. A saved position is validated against the
+  connected monitors before it is applied, so a window last seen on an
+  unplugged display comes back reachable. Garbage in the file degrades to
+  defaults, never a crash (`test_uistate`, 43 checks).
+- **Connections panel grew up.** Wall-clock Time column, live substring
+  filter across app/host/via/rule/port, a verdict dropdown, an "n of m"
+  count, **Copy** (clipboard, CSV) and **Export CSV** — both operating on
+  exactly the filtered rows. Exports are RFC 4180-escaped so a hostile
+  process name cannot smuggle columns into the file (`test_export`). The
+  `--dump-events=<path>` flag writes the same CSV on exit for scripting.
+- **A rule tester.** Type an application/host/port into Rules → *Test a
+  connection* and see the verdict, deciding rule and route — resolved by the
+  very `pmx_resolve_with_profile` path the engine uses, not a lookalike. It
+  also says when a Proxy verdict would fail closed because its chain cannot
+  be fully resolved.
+- **Duplicate buttons** for proxies, rules and chains. A duplicated rule is
+  inserted directly after the original where first-match-wins makes it a
+  behavioural no-op until edited; ids stay unique across save/load
+  (covered in `test_profile_json`).
+- **Keyboard shortcuts.** `Ctrl+S` save, `Ctrl+1`…`9` sections, `Ctrl+P`
+  start/stop, `Ctrl+Q` quit — listed in Settings, quiet while a text field
+  has focus.
+- **Start on launch** (Settings → General) — the profile can ask for the
+  engine immediately, equivalent to `--autostart`. Off by default and off
+  for every pre-existing profile.
+- **Open data folder** button in Settings — the profile, `ui.json`, logs
+  and exports in one Explorer window.
+
+### Changed — the shiny pass
+
+The GUI was redesigned against a Magic Patterns reference ("ink + cyan"):
+near-black blue-charcoal under a subtle vertical gradient, translucent
+glass cards with hairline borders and a 1px top highlight, a `#22d3ee`
+cyan accent with soft glows on the primary button, active nav item and
+brand mark, bordered status pills whose live dot breathes with an
+expanding pulse ring while the engine runs, animated hover transitions
+everywhere (exponential smoothing, frame-rate independent), gliding
+toggle knobs, and dashboard stat tiles with real per-second sparklines
+fed by the engine's counters. The light theme keeps solid cards and pulls
+the same cyan down to `#0891b2` for contrast. Sticky table headers went
+near-opaque so scrolled rows no longer ghost through them.
+
+### Fixed
+
+- Configure was broken under CMake 4 (the VS-bundled CMake updated):
+  cJSON 1.7.18's ancient `cmake_minimum_required` is now accepted via
+  `CMAKE_POLICY_VERSION_MINIMUM` in the base preset.
+- The sidebar's bottom control block reserved too little height for the
+  taller status pills and clipped the lockdown pill behind a scrollbar.
+
+### Fixed — from this pass's own adversarial review
+
+A read-only multi-agent review of this very diff (four lenses, findings
+refuted by independent verifiers) caught the following before it shipped:
+
+- **The rule tester promised unconditional fail-closed** on an unresolvable
+  chain — but with lockdown set to *Fail open (leaky)* the engine really
+  does let that connection out DIRECT. The tester now states which of the
+  two happens under the current lockdown mode instead of giving a false
+  assurance in exactly the configuration that leaks.
+- **The tray's "Start proxifying" swallowed start failures.** The GUI button
+  says "Failed to start."; the tray path ignored the status — likely with
+  the window hidden, leaving the user believing they were proxified while
+  everything flowed direct. It now logs, reports, and brings the window
+  back so the failure is seen.
+- **CSV exports neutralize spreadsheet formula injection**: a field starting
+  with `=`, `+`, `-`, `@` or a tab (an app really can be named
+  `=WEBSERVICE(…).exe`) is prefixed with an apostrophe so Excel/LibreOffice
+  display it as text rather than evaluating it. Tested.
+- **`guix_open_folder` on POSIX no longer goes through `system()`** — the
+  quoted-into-`sh` path was a command-injection primitive (never compiled
+  on Windows, but an exported API is a promise). It fork+execs the opener
+  with the directory as a plain argv element.
+- Several new tests were themselves found wanting — a vacuous
+  legacy-profile autostart assertion, a duplicate-rule check that an
+  insert-vs-overwrite bug would have passed, missing bare-CR and
+  epoch-clamp coverage — and were strengthened to actually discriminate.
+
 ## [0.2.0-alpha] — 2026-07-25
 
 A whole-project validation pass: both presets built and tested, the GUI inspected

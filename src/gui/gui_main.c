@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -139,6 +140,18 @@ int main(int argc, char **argv) {
 
     pmx_net_init();
 
+    /* Machine-local UI prefs (theme, last panel, window geometry). Loaded
+     * before the window exists because they size it; missing/garbage files
+     * degrade to defaults by construction. */
+    char uipath[PMX_MAX_PATH];
+#if defined(_WIN32)
+    snprintf(uipath, sizeof(uipath), "%s\\ui.json", appdir);
+#else
+    snprintf(uipath, sizeof(uipath), "%s/ui.json", appdir);
+#endif
+    pmx_uistate ui;
+    pmx_uistate_load(&ui, uipath);
+
     pmx_engine *engine = pmx_engine_create();
     if (engine == NULL) {
         PMX_LOGE("failed to create engine");
@@ -146,7 +159,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    if (!guix_init("ProxiMight", 1200, 780)) {
+    if (!guix_init("ProxiMight", ui.win_w, ui.win_h)) {
         fprintf(stderr, "ProxiMight: failed to create the application window.\n");
         PMX_LOGE("guix_init failed (no window/GL context)");
         pmx_engine_destroy(engine);
@@ -154,6 +167,8 @@ int main(int argc, char **argv) {
         pmx_log_shutdown();
         return 1;
     }
+    guix_window_apply_geometry(ui.win_x, ui.win_y, ui.win_w, ui.win_h,
+                               ui.win_x != PMX_UISTATE_POS_UNSET, ui.maximized);
     set_window_icon();
 
     gui_app *app = gui_app_create(engine);
@@ -164,11 +179,23 @@ int main(int argc, char **argv) {
         pmx_log_shutdown();
         return 1;
     }
+    /* Restore the UI the user last had; command-line flags below still win. */
+    if (!ui.dark) {
+        app->dark = false;
+        gui_theme_light(&app->theme);
+    }
+    if (ui.nav >= 0 && ui.nav < GUI_NAV__COUNT) {
+        app->nav = ui.nav;
+    }
+    app->log_autoscroll = ui.log_autoscroll;
+    app->minimize_to_tray = ui.minimize_to_tray;
     gui_app_apply_theme(app);
 
     /* Dev/test convenience:
-     *   proximight.exe --panel=connections --autostart   */
+     *   proximight.exe --panel=connections --autostart --dump-events=out.csv */
     bool autostart = false;
+    char dump_events[PMX_MAX_PATH];
+    dump_events[0] = '\0';
     for (int i = 1; i < argc; i++) {
         if (strncmp(argv[i], "--panel=", 8) == 0) {
             int nav = panel_from_name(argv[i] + 8);
@@ -179,6 +206,30 @@ int main(int argc, char **argv) {
             }
         } else if (strcmp(argv[i], "--autostart") == 0) {
             autostart = true;
+        } else if (strncmp(argv[i], "--dump-events=", 14) == 0) {
+            pmx_strlcpy(dump_events, argv[i] + 14, sizeof(dump_events));
+        } else if (strncmp(argv[i], "--test-conn=", 12) == 0) {
+            /* Pre-fill the Rules panel's connection tester: "app,host,port".
+             * Synthetic mouse clicks don't reach GLFW (Windows foreground
+             * lock), so without this the tester cannot be exercised without a
+             * human. Same reason --panel= and --trace= exist. */
+            char spec[256];
+            pmx_strlcpy(spec, argv[i] + 12, sizeof(spec));
+            char *host = strchr(spec, ',');
+            if (host != NULL) {
+                *host++ = '\0';
+                char *port = strchr(host, ',');
+                if (port != NULL) {
+                    *port++ = '\0';
+                    int pv = atoi(port);
+                    if (pv > 0 && pv <= 65535) {
+                        app->test_port = pv;
+                    }
+                }
+                pmx_strlcpy(app->test_host, host, sizeof(app->test_host));
+            }
+            pmx_strlcpy(app->test_app, spec, sizeof(app->test_app));
+            app->nav = GUI_NAV_RULES;
         } else if (strncmp(argv[i], "--import-vpn=", 13) == 0) {
             pmx_vpn *nv = NULL;
             pmx_status st = pmx_profile_import_vpn(pmx_engine_profile(engine),
@@ -199,21 +250,126 @@ int main(int argc, char **argv) {
             }
         }
     }
-    if (autostart) {
-        pmx_engine_start(engine);
+    /* The profile can also ask for an immediate start (Settings → General).
+     * A silent failure here is the same trap as the tray's: the user enabled
+     * "start on launch" precisely so they would not have to check, and would
+     * run unproxied believing otherwise. Say so where they will see it. */
+    if (autostart || pmx_engine_profile(engine)->settings.autostart) {
+        if (pmx_engine_start(engine) != PMX_OK) {
+            PMX_LOGE("autostart failed: the engine is NOT running");
+            gui_app_status(app, "Autostart failed — the engine is not running.");
+        }
     }
+
+    if (!guix_tray_init()) {
+        PMX_LOGW("tray icon unavailable; minimize-to-tray disabled");
+    }
+    bool prev_running = pmx_engine_is_running(engine);
+    guix_tray_set_state(prev_running);
+    guix_set_window_title(prev_running ? "ProxiMight — proxifying"
+                                       : "ProxiMight");
 
     while (!guix_should_close()) {
         pmx_engine_pump(engine);
+
+        int tev;
+        while ((tev = guix_tray_poll()) != GUIX_TRAY_NONE) {
+            if (tev == GUIX_TRAY_SHOW) {
+                guix_window_show();
+            } else if (tev == GUIX_TRAY_TOGGLE_ENGINE) {
+                if (pmx_engine_is_running(engine)) {
+                    pmx_engine_stop(engine);
+                } else if (pmx_engine_start(engine) != PMX_OK) {
+                    /* The GUI start button says "Failed to start."; swallowing
+                     * the same failure here — likely with the window hidden —
+                     * would leave the user believing they are proxified while
+                     * everything flows direct. Bring the window back so the
+                     * failure is actually seen. */
+                    PMX_LOGE("engine start from the tray failed");
+                    gui_app_status(app, "Failed to start.");
+                    guix_window_show();
+                }
+            } else if (tev == GUIX_TRAY_QUIT) {
+                guix_request_close();
+            }
+        }
+
+        bool running = pmx_engine_is_running(engine);
+        if (running != prev_running) {
+            prev_running = running;
+            guix_tray_set_state(running);
+            guix_set_window_title(running ? "ProxiMight — proxifying"
+                                          : "ProxiMight");
+        }
+
+        /* Minimize becomes hide-to-tray when the user asked for it — but only
+         * while a tray icon actually exists to bring the window back.
+         * guix_tray_available() is checked every time rather than the
+         * start-up result: an Explorer restart can take the icon away for
+         * good, and hiding then would strand the window. */
+        if (guix_tray_available() && app->minimize_to_tray &&
+            guix_window_minimized() && guix_window_visible()) {
+            guix_window_hide();
+        }
+
+        if (!guix_window_visible()) {
+            /* Hidden in the tray: keep the engine pumping and the tray menu
+             * responsive, but build no frames (~25 Hz idle). */
+            guix_poll_events();
+            pmx_sleep_ms(40);
+            /* No frames means no sparkline sampling. Without this the first
+             * sample after restoring would book the WHOLE hidden period as one
+             * per-second rate — a single spike that rescales the graph and
+             * flattens every real bar. Re-prime instead: the next sample just
+             * reseeds the counters and records nothing. */
+            app->hist_primed = false;
+            continue;
+        }
+
         guix_begin_frame();
         gui_app_frame(app);
         float r = 0, g = 0, b = 0;
         gui_app_bg(app, &r, &g, &b);
         guix_end_frame(r, g, b);
+
+        /* Track the restorable (non-maximized) geometry while it's live. */
+        bool maxed = false;
+        int wx = 0, wy = 0, ww = 0, wh = 0;
+        guix_window_get_geometry(&wx, &wy, &ww, &wh, &maxed);
+        ui.maximized = maxed;
+        if (!maxed && !guix_window_minimized()) {
+            ui.win_x = wx;
+            ui.win_y = wy;
+            ui.win_w = ww;
+            ui.win_h = wh;
+        }
     }
 
     /* Persist the working profile on exit (best effort). */
     pmx_engine_save_profile(engine, app->profile_path);
+
+    /* And the machine-local UI prefs beside it. */
+    ui.dark = app->dark;
+    ui.nav = app->nav;
+    ui.log_autoscroll = app->log_autoscroll;
+    ui.minimize_to_tray = app->minimize_to_tray;
+    if (pmx_uistate_save(&ui, uipath) != PMX_OK) {
+        PMX_LOGW("could not save UI state to %s", uipath);
+    }
+
+    /* Scriptable post-run export of the connections log (see docs/BUILD.md). */
+    if (dump_events[0] != '\0') {
+        static pmx_conn_event evs[512];
+        size_t n = pmx_engine_recent_events(engine, evs, 512);
+        if (pmx_events_csv_save(evs, n, pmx_now_ms(), (int64_t)time(NULL),
+                                dump_events) == PMX_OK) {
+            PMX_LOGI("dumped %zu connection event(s) to %s", n, dump_events);
+        } else {
+            PMX_LOGE("could not dump connection events to %s", dump_events);
+        }
+    }
+
+    guix_tray_shutdown();
 
     /* Tear the engine down FIRST. It owns the backend / checker / relay / VPN
      * worker threads, and those threads log. The log sink points at `app`, and

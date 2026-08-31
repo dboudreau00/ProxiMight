@@ -93,7 +93,8 @@ if(WIN32)
     target_link_options(proximight PRIVATE
         $<$<CONFIG:RelWithDebInfo,Release>:/ENTRY:mainCRTStartup>
     )
-    target_link_libraries(proximight PRIVATE dwmapi comdlg32) # title bar + file dialog
+    # dwmapi: title bar. comdlg32: file dialog. shell32: tray icon + open folder.
+    target_link_libraries(proximight PRIVATE dwmapi comdlg32 shell32)
 endif()
 
 if(APPLE)

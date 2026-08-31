@@ -72,6 +72,7 @@ gui_app *gui_app_create(pmx_engine *engine) {
     gui_theme_dark(&app->theme);
     app->nav = GUI_NAV_DASHBOARD;
     app->log_autoscroll = true;
+    app->test_port = 443;
     app->log_mutex = pmx_mutex_create();
 
     default_profile_path(app->profile_path, sizeof(app->profile_path));
@@ -233,15 +234,30 @@ static bool nav_item(gui_app *app, gui_icon_id icon, const char *label, int nav)
     bool pressed = igInvisibleButton(id, v2(availw, h), 0);
     bool hovered = igIsItemHovered(0);
     bool selected = (app->nav == nav);
+    /* Hover fades in and out; the selected glow breathes in the same way. */
+    float m = guix_anim_toward(id, (hovered || selected) ? 1.0f : 0.0f, 14.0f);
 
-    unsigned bg = selected ? gui_theme_u32a(t->accent, t->dark ? 0.20f : 0.14f)
-                           : (hovered ? gui_theme_u32(t->surface2) : 0);
-    if ((bg >> 24) != 0) {
-        guix_draw_rect_filled(x0, y0, x0 + availw, y0 + h, bg, 8.0f * s);
+    if (selected) {
+        unsigned bg = gui_theme_u32a(t->accent, t->dark ? 0.11f : 0.10f);
+        guix_draw_rect_filled(x0, y0, x0 + availw, y0 + h, bg, 9.0f * s);
+        /* Inner accent ring + a soft glow bleeding off the item. */
+        guix_draw_rect(x0, y0, x0 + availw, y0 + h,
+                       gui_theme_u32a(t->accent, 0.28f), 9.0f * s, 1.0f * s);
+        if (t->dark) {
+            guix_draw_glow_rect(x0 + 2 * s, y0 + 2 * s, x0 + availw - 2 * s,
+                                y0 + h - 2 * s,
+                                gui_theme_u32a(t->accent, 0.10f), 9.0f * s,
+                                6.0f * s);
+        }
+    } else if (m > 0.01f) {
+        guix_draw_rect_filled(x0, y0, x0 + availw, y0 + h,
+                              gui_theme_u32a(t->surface2, t->surface2[3] * m),
+                              9.0f * s);
     }
     if (selected) {
-        guix_draw_rect_filled(x0, y0 + 8.0f * s, x0 + 3.5f * s, y0 + h - 8.0f * s,
-                              gui_theme_u32(t->accent), 2.0f * s);
+        guix_draw_rect_filled(x0, y0 + 12.0f * s, x0 + 2.5f * s,
+                              y0 + h - 12.0f * s, gui_theme_u32(t->accent),
+                              2.0f * s);
     }
     unsigned fg = selected ? gui_theme_u32(t->accent)
                            : (hovered ? gui_theme_u32(t->text)
@@ -262,9 +278,14 @@ static void build_sidebar(gui_app *app) {
     const gui_theme *t = &app->theme;
     const float s = guix_dpi_scale();
 
-    /* Brand block. */
+    /* Brand block, with a soft cyan bloom behind the mark. */
     float bx = 0, by = 0;
     guix_cursor_screen(&bx, &by);
+    if (t->dark) {
+        guix_draw_glow_rect(bx + 8.0f * s, by + 12.0f * s, bx + 32.0f * s,
+                            by + 36.0f * s, gui_theme_u32a(t->accent, 0.16f),
+                            12.0f * s, 14.0f * s);
+    }
     guix_draw_chain_mark(bx + 20.0f * s, by + 24.0f * s, 0.62f * s,
                          gui_theme_u32(t->accent), gui_theme_u32(t->accent_dim),
                          3.0f);
@@ -282,10 +303,15 @@ static void build_sidebar(gui_app *app) {
         gui_vspace(2.0f * s);
     }
 
-    /* Push the control block to the bottom. */
+    /* Push the control block to the bottom. The reservation must cover the
+     * button + BOTH bordered status pills (taller than the old dot-and-label
+     * ones), or the sidebar grows a scrollbar and clips the last pill. */
     float availw = 0, availh = 0;
     guix_content_avail(&availw, &availh);
-    float bottom_h = 132.0f * s;
+    /* separator + button + two pills + their gui_vspace()s, PLUS the 9px
+     * ItemSpacing imgui inserts after every one of those items, PLUS the
+     * child's bottom window padding. Undershooting clips the last pill. */
+    float bottom_h = 178.0f * s;
     if (availh > bottom_h) {
         igDummy(v2(0, availh - bottom_h));
     }
@@ -309,13 +335,12 @@ static void build_sidebar(gui_app *app) {
                                              : "Failed to start.");
         }
     }
-    gui_vspace(8.0f * s);
-
+    /* No manual vspaces below: ItemSpacing already separates the pills, and
+     * every extra dummy here has cost a clipped bottom pill once. */
     pmx_engine_status es;
     pmx_engine_get_status(app->engine, &es);
-    gui_status_pill(running ? "Engine running" : "Engine idle",
-                    running ? t->ok : t->text_faint);
-    gui_vspace(4.0f * s);
+    gui_status_pill_live(running ? "Engine running" : "Engine idle",
+                         running ? t->ok : t->text_faint, running);
     {
         const float *lc = t->text_faint;
         switch (es.lockdown_state) {
@@ -435,6 +460,75 @@ static void render_confirm(gui_app *app) {
 
 /* ---- frame ------------------------------------------------------------- */
 
+/* One flow-rate sample per second per series feeds the dashboard sparklines. */
+static void sample_flow_history(gui_app *app) {
+    uint64_t now = pmx_now_ms();
+    if (app->hist_next_ms != 0 && now < app->hist_next_ms) {
+        return;
+    }
+    app->hist_next_ms = now + 1000;
+
+    pmx_engine_status es;
+    pmx_engine_get_status(app->engine, &es);
+    uint64_t cur[4] = {es.flows_total, es.flows_proxied, es.flows_direct,
+                       es.flows_blocked};
+    if (!app->hist_primed) {
+        memcpy(app->hist_prev, cur, sizeof(cur));
+        app->hist_primed = true;
+        return;
+    }
+    float *series[4] = {app->hist_total, app->hist_proxied, app->hist_direct,
+                        app->hist_blocked};
+    if (app->hist_len == GUI_HIST_CAP) {
+        for (int i = 0; i < 4; i++) {
+            memmove(series[i], series[i] + 1,
+                    (GUI_HIST_CAP - 1) * sizeof(float));
+        }
+        app->hist_len--;
+    }
+    for (int i = 0; i < 4; i++) {
+        /* Counters only grow; Clear/restart still shouldn't produce a
+         * negative-rate spike, so clamp instead of trusting the delta. */
+        uint64_t d = cur[i] >= app->hist_prev[i] ? cur[i] - app->hist_prev[i] : 0;
+        series[i][app->hist_len] = (float)d;
+        app->hist_prev[i] = cur[i];
+    }
+    app->hist_len++;
+}
+
+/* Global keyboard shortcuts. Ctrl+S always saves; the rest stay quiet while a
+ * text field is being typed into. */
+static void handle_shortcuts(gui_app *app) {
+    ImGuiIO *io = igGetIO_Nil();
+    if (io == NULL || !io->KeyCtrl) {
+        return;
+    }
+    if (igIsKeyPressed_Bool(ImGuiKey_S, false)) {
+        gui_app_save(app);
+    }
+    if (io->WantTextInput) {
+        return;
+    }
+    for (int i = 0; i < GUI_NAV__COUNT && i < 9; i++) {
+        if (igIsKeyPressed_Bool((ImGuiKey)(ImGuiKey_1 + i), false)) {
+            app->nav = i;
+        }
+    }
+    if (igIsKeyPressed_Bool(ImGuiKey_P, false)) {
+        if (pmx_engine_is_running(app->engine)) {
+            pmx_engine_stop(app->engine);
+            gui_app_status(app, "Stopped. (Ctrl+P)");
+        } else {
+            pmx_status st = pmx_engine_start(app->engine);
+            gui_app_status(app, st == PMX_OK ? "Proxifying started. (Ctrl+P)"
+                                             : "Failed to start.");
+        }
+    }
+    if (igIsKeyPressed_Bool(ImGuiKey_Q, false)) {
+        guix_request_close();
+    }
+}
+
 void gui_app_frame(gui_app *app) {
     if (app == NULL) {
         return;
@@ -448,6 +542,9 @@ void gui_app_frame(gui_app *app) {
     while (pmx_checker_poll(chk, &cr)) {
         gui_app_store_check(app, &cr);
     }
+
+    sample_flow_history(app);
+    handle_shortcuts(app);
 
     /* Collect a finished path scan. */
     if (app->mtr_job != NULL && !app->mtr_have_result) {
@@ -471,10 +568,17 @@ void gui_app_frame(gui_app *app) {
     igBegin("##root", NULL, rootflags);
     igPopStyleVar(3);
 
-    /* Sidebar. */
+    /* The subtle vertical background gradient everything glassy sits on. */
+    guix_draw_rect_gradient_v(vp->Pos.x, vp->Pos.y, vp->Pos.x + vp->Size.x,
+                              vp->Pos.y + vp->Size.y, gui_theme_u32(t->bg_top),
+                              gui_theme_u32(t->bg));
+
+    /* Sidebar — a faint wash over the gradient in dark, solid in light. */
     float sw = 236.0f * s;
     igPushStyleColor_Vec4(ImGuiCol_ChildBg,
-                          v4(t->surface[0], t->surface[1], t->surface[2], 1));
+                          t->dark ? v4(1, 1, 1, 0.015f)
+                                  : v4(t->surface[0], t->surface[1],
+                                       t->surface[2], 1));
     igBeginChild_Str("##sidebar", v2(sw, 0), ImGuiChildFlags_AlwaysUseWindowPadding,
                      0);
     build_sidebar(app);

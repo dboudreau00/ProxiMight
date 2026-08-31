@@ -99,6 +99,24 @@ void panel_lockdown(gui_app *app) {
         gui_vspace(4 * s);
         gui_note(GUI_ICON_SHIELD, mode_help(pf->lockdown.mode),
                  pf->lockdown.mode == PMX_LOCKDOWN_FAIL_OPEN ? t->warn : t->accent);
+        /* The mode's effect on "cannot proxy" is handed to the backend once, at
+         * Start. Changing it here while running edits the profile but not what
+         * is being enforced — say so, or the panel implies protection that is
+         * not in force. */
+        {
+            pmx_engine_status est;
+            memset(&est, 0, sizeof(est));
+            pmx_engine_get_status(app->engine, &est);
+            if (est.lockdown_change_pending) {
+                gui_vspace(4 * s);
+                gui_note(GUI_ICON_REFRESH,
+                         "Not in force yet. The engine latched its leak policy "
+                         "when you started it and is still enforcing the "
+                         "previous mode. Stop and Start it to apply this "
+                         "change.",
+                         t->warn);
+            }
+        }
         gui_vspace(10 * s);
 
         igTextUnformatted("Block all egress until the proxy is verified", NULL);

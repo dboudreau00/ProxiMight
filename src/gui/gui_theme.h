@@ -13,8 +13,11 @@ typedef struct gui_theme {
     bool dark;
 
     float bg[4];        /* app background (also the GL clear color)   */
-    float surface[4];   /* card / panel background                    */
-    float surface2[4];  /* elevated surface, hovered rows             */
+    float bg_top[4];    /* top of the subtle vertical bg gradient     */
+    float surface[4];   /* OPAQUE surface: popups, sidebar base       */
+    float glass[4];     /* translucent card wash over the gradient    */
+    float surface2[4];  /* elevated surface, hovered rows (may be
+                           translucent — always drawn over bg/glass)  */
     float border[4];
     float text[4];
     float text_dim[4];

@@ -3,6 +3,7 @@
 #include "gui_backend.h"
 #include "gui_imgui.h"
 
+#include <math.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -66,37 +67,55 @@ bool gui_button(const char *id, gui_icon_id icon, bool has_icon,
     bool pressed = igInvisibleButton(id, v2(w, h), 0);
     bool hovered = igIsItemHovered(0);
     bool active = igIsItemActive();
+    /* Hover eases in/out instead of snapping — the "reactive" feel. */
+    float m = guix_anim_toward(id, hovered ? 1.0f : 0.0f, 14.0f);
+
+    /* The whole face nudges down a pixel while held. */
+    y0 += active ? 1.0f * s : 0.0f;
 
     unsigned bg = 0, border = 0, fg = 0;
+    const float r = 8.0f * s;
     switch (kind) {
-    case GUI_BTN_PRIMARY:
-        bg = active ? gui_theme_u32(t->accent_dim)
-                    : (hovered ? mixpack(t->accent, kWhite, 0.14f, 1.0f)
-                               : gui_theme_u32(t->accent));
+    case GUI_BTN_PRIMARY: {
+        /* Cyan halo that breathes with hover; suppressed while pressed. */
+        if (!active) {
+            float glow_a = t->dark ? (0.26f + 0.22f * m) : (0.14f + 0.12f * m);
+            guix_draw_glow_rect(x0, y0, x0 + w, y0 + h,
+                                gui_theme_u32a(t->accent, glow_a), r, 9.0f * s);
+        }
+        float face[4];
+        gui_theme_mix(t->accent, kWhite, (t->dark ? 0.16f : 0.10f) * m, face);
+        if (active) {
+            gui_theme_mix(t->accent, t->bg, 0.22f, face);
+        }
+        bg = guix_rgbaf(face[0], face[1], face[2], 1.0f);
         fg = gui_theme_u32(t->accent_text);
         break;
-    case GUI_BTN_SECONDARY:
-        bg = active ? gui_theme_u32(t->border)
-                    : (hovered ? mixpack(t->surface2, t->accent, 0.14f, 1.0f)
-                               : gui_theme_u32(t->surface2));
-        border = gui_theme_u32(t->border);
+    }
+    case GUI_BTN_SECONDARY: {
+        float base_a = t->surface2[3];
+        bg = active ? gui_theme_u32a(t->surface2, base_a * 2.6f)
+                    : gui_theme_u32a(t->surface2, base_a * (1.0f + 0.8f * m));
+        float bc[4];
+        gui_theme_mix(t->border, t->accent, 0.45f * m, bc);
+        border = guix_rgbaf(bc[0], bc[1], bc[2],
+                            t->border[3] + (0.35f - t->border[3]) * m);
         fg = gui_theme_u32(t->text);
         break;
+    }
     case GUI_BTN_GHOST:
         bg = active ? gui_theme_u32a(t->accent, 0.18f)
-                    : (hovered ? gui_theme_u32(t->surface2) : 0);
-        fg = hovered ? gui_theme_u32(t->text) : gui_theme_u32(t->text_dim);
+                    : gui_theme_u32a(t->surface2, t->surface2[3] * m);
+        fg = mixpack(t->text_dim, t->text, m, 1.0f);
         break;
     case GUI_BTN_DANGER:
         bg = active ? gui_theme_u32a(t->danger, 0.42f)
-                    : (hovered ? gui_theme_u32a(t->danger, 0.26f)
-                               : gui_theme_u32a(t->danger, 0.14f));
-        border = gui_theme_u32a(t->danger, 0.55f);
+                    : gui_theme_u32a(t->danger, 0.14f + 0.13f * m);
+        border = gui_theme_u32a(t->danger, 0.45f + 0.25f * m);
         fg = gui_theme_u32(t->danger);
         break;
     }
 
-    const float r = 7.0f * s;
     if ((bg >> 24) != 0) {
         guix_draw_rect_filled(x0, y0, x0 + w, y0 + h, bg, r);
     }
@@ -176,20 +195,30 @@ bool gui_toggle(const char *id, bool *value) {
     if (pressed) {
         *value = !*value;
     }
-    bool on = *value;
     bool hovered = igIsItemHovered(0);
+    /* The knob glides and the track cross-fades. */
+    float m = guix_anim_toward(id, *value ? 1.0f : 0.0f, 16.0f);
 
-    unsigned track = on ? (hovered ? mixpack(t->accent, kWhite, 0.12f, 1.0f)
-                                   : gui_theme_u32(t->accent))
-                        : gui_theme_u32(t->surface2);
-    guix_draw_rect_filled(x0, y0, x0 + w, y0 + h, track, r);
-    if (!on) {
-        guix_draw_rect(x0, y0, x0 + w, y0 + h, gui_theme_u32(t->border), r,
-                       1.2f * s);
+    float off_track[4] = {t->surface2[0], t->surface2[1], t->surface2[2],
+                          t->dark ? 0.10f : 0.12f};
+    float track[4];
+    gui_theme_mix(off_track, t->accent, m, track);
+    if (hovered && m > 0.5f) {
+        gui_theme_mix(track, kWhite, 0.10f, track);
     }
+    if (m > 0.4f && t->dark) {
+        guix_draw_glow_rect(x0, y0, x0 + w, y0 + h,
+                            gui_theme_u32a(t->accent, 0.30f * m), r, 6.0f * s);
+    }
+    guix_draw_rect_filled(x0, y0, x0 + w, y0 + h,
+                          guix_rgbaf(track[0], track[1], track[2], track[3]), r);
+    guix_draw_rect(x0, y0, x0 + w, y0 + h,
+                   gui_theme_u32a(t->border, t->border[3] * (1.0f - m)), r,
+                   1.2f * s);
     float knob_r = (h - 6.0f * s) * 0.5f;
-    float knob_cx = on ? (x0 + w - r) : (x0 + r);
-    unsigned knob = on ? gui_theme_u32(t->accent_text) : gui_theme_u32(t->text_dim);
+    float knob_cx = x0 + r + (w - 2.0f * r) * m;
+    unsigned knob = t->dark ? mixpack(t->text_dim, kWhite, m, 1.0f)
+                            : mixpack(t->text_faint, kWhite, m, 1.0f);
     guix_draw_circle_filled(knob_cx, y0 + h * 0.5f, knob_r, knob, 20);
     return pressed;
 }
@@ -207,20 +236,51 @@ void gui_badge(const char *label, unsigned fill, unsigned text_col) {
     igDummy(v2(w, h));
 }
 
-void gui_status_pill(const char *label, const float color[4]) {
+void gui_status_pill_live(const char *label, const float color[4], bool live) {
     const gui_theme *t = g_theme;
     const float s = guix_dpi_scale();
-    const float dot = 9.0f * s, gap = 7.0f * s;
+    const float dot = 6.5f * s, gap = 6.0f * s;
+    const float px = 9.0f * s, py = 4.0f * s;
     float tw = 0, th = 0;
     guix_calc_text(label, &tw, &th);
-    float h = th > dot ? th : dot;
+    float w = px * 2 + dot + gap + tw;
+    float h = th + py * 2;
     float x0 = 0, y0 = 0;
     guix_cursor_screen(&x0, &y0);
-    guix_draw_circle_filled(x0 + dot * 0.5f, y0 + h * 0.5f, dot * 0.5f,
-                            gui_theme_u32(color), 16);
-    unsigned tc = t ? gui_theme_u32(t->text) : 0xFFFFFFFFu;
-    guix_draw_text(x0 + dot + gap, y0 + (h - th) * 0.5f, tc, label);
-    igDummy(v2(dot + gap + tw, h));
+
+    bool dark = (t == NULL) || t->dark;
+    guix_draw_rect_filled(x0, y0, x0 + w, y0 + h,
+                          gui_theme_u32a(color, dark ? 0.10f : 0.08f), 7.0f * s);
+    guix_draw_rect(x0, y0, x0 + w, y0 + h, gui_theme_u32a(color, 0.28f),
+                   7.0f * s, 1.0f * s);
+
+    float dcx = x0 + px + dot * 0.5f, dcy = y0 + h * 0.5f;
+    if (live) {
+        /* Expanding, fading ring — 2s period, eased like the reference. */
+        float phase = (float)fmod(guix_time(), 2.0) / 2.0f;
+        float eased = 1.0f - (1.0f - phase) * (1.0f - phase);
+        float ring_r = dot * 0.5f * (1.0f + 1.6f * eased);
+        float ring_a = 0.55f * (1.0f - eased);
+        if (ring_a > 0.01f) {
+            guix_draw_circle(dcx, dcy, ring_r, gui_theme_u32a(color, ring_a),
+                             1.6f * s, 20);
+        }
+    }
+    guix_draw_circle_filled(dcx, dcy, dot * 0.5f, gui_theme_u32(color), 16);
+
+    float tc[4];
+    if (t != NULL) {
+        gui_theme_mix(color, t->text, dark ? 0.35f : 0.55f, tc);
+    } else {
+        tc[0] = tc[1] = tc[2] = tc[3] = 1.0f;
+    }
+    guix_draw_text(x0 + px + dot + gap, y0 + py,
+                   guix_rgbaf(tc[0], tc[1], tc[2], 1.0f), label);
+    igDummy(v2(w, h));
+}
+
+void gui_status_pill(const char *label, const float color[4]) {
+    gui_status_pill_live(label, color, false);
 }
 
 void gui_section_header(gui_icon_id icon, const char *title,
@@ -246,29 +306,49 @@ void gui_section_header(gui_icon_id icon, const char *title,
     }
 }
 
-void gui_stat_tile(gui_icon_id icon, const char *label, const char *value,
-                   const float accent[4], float width) {
+void gui_stat_tile_spark(gui_icon_id icon, const char *label, const char *value,
+                         const float accent[4], float width, const float *spark,
+                         int spark_n) {
     const gui_theme *t = g_theme;
     if (t == NULL) {
         return;
     }
     const float s = guix_dpi_scale();
-    const float h = 80.0f * s;
+    const float h = 86.0f * s;
+    const float r = 11.0f * s;
     float x0 = 0, y0 = 0;
     guix_cursor_screen(&x0, &y0);
-    guix_draw_rect_filled(x0, y0, x0 + width, y0 + h, gui_theme_u32(t->surface),
-                          10.0f * s);
-    guix_draw_rect(x0, y0, x0 + width, y0 + h, gui_theme_u32(t->border), 10.0f * s,
+
+    /* Glassy face: translucent wash over the gradient, hairline border, and a
+     * 1px light "top edge" — the reference design's inset highlight. */
+    unsigned face = t->dark ? gui_theme_u32a(t->glass, t->glass[3])
+                            : gui_theme_u32(t->surface);
+    guix_draw_rect_filled(x0, y0, x0 + width, y0 + h, face, r);
+    guix_draw_rect(x0, y0, x0 + width, y0 + h, gui_theme_u32(t->border), r,
                    1.0f);
-    guix_draw_rect_filled(x0, y0, x0 + 4.0f * s, y0 + h, gui_theme_u32(accent),
-                          0.0f);
-    gui_icon(icon, x0 + 14.0f * s, y0 + 14.0f * s, 20.0f * s,
-             gui_theme_u32(accent));
-    guix_draw_text_sized(x0 + 14.0f * s, y0 + 30.0f * s, gui_theme_u32(t->text),
-                         value, 24.0f * s);
-    guix_draw_text(x0 + 14.0f * s, y0 + h - 22.0f * s, gui_theme_u32(t->text_dim),
+    if (t->dark) {
+        guix_draw_line(x0 + r * 0.7f, y0 + 1.0f, x0 + width - r * 0.7f,
+                       y0 + 1.0f, guix_rgbaf(1, 1, 1, 0.06f), 1.0f);
+    }
+
+    gui_icon(icon, x0 + width - 26.0f * s, y0 + 12.0f * s, 15.0f * s,
+             gui_theme_u32a(accent, 0.75f));
+    guix_draw_text(x0 + 14.0f * s, y0 + 11.0f * s, gui_theme_u32(t->text_faint),
                    label);
+    guix_draw_text_sized(x0 + 14.0f * s, y0 + 28.0f * s, gui_theme_u32(t->text),
+                         value, 26.0f * s);
+    if (spark != NULL && spark_n >= 2) {
+        float sw = width * 0.42f;
+        guix_draw_sparkline(x0 + width - sw - 12.0f * s, y0 + h - 34.0f * s, sw,
+                            24.0f * s, spark, spark_n, gui_theme_u32(accent),
+                            gui_theme_u32a(accent, 0.10f));
+    }
     igDummy(v2(width, h));
+}
+
+void gui_stat_tile(gui_icon_id icon, const char *label, const char *value,
+                   const float accent[4], float width) {
+    gui_stat_tile_spark(icon, label, value, accent, width, NULL, 0);
 }
 
 void gui_help_marker(const char *text) {
@@ -323,10 +403,14 @@ bool gui_input_int(const char *id, int *value, int minv, int maxv) {
 bool gui_card_begin(const char *id, float height) {
     const gui_theme *t = g_theme;
     if (t != NULL) {
+        /* Dark cards are translucent "glass" over the window's background
+         * gradient; light cards stay solid white. */
+        const float *face = t->dark ? t->glass : t->surface;
         igPushStyleColor_Vec4(ImGuiCol_ChildBg,
-                              v4(t->surface[0], t->surface[1], t->surface[2], 1));
+                              v4(face[0], face[1], face[2], face[3]));
         igPushStyleColor_Vec4(ImGuiCol_Border,
-                              v4(t->border[0], t->border[1], t->border[2], 1));
+                              v4(t->border[0], t->border[1], t->border[2],
+                                 t->border[3]));
     }
     ImGuiChildFlags flags =
         ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding;
@@ -334,6 +418,16 @@ bool gui_card_begin(const char *id, float height) {
         flags |= ImGuiChildFlags_AutoResizeY;
     }
     igBeginChild_Str(id, v2(0.0f, height <= 0 ? 0.0f : height), flags, 0);
+    /* The 1px light top edge that sells the glass. Anchored to the child's
+     * frame (window pos, not cursor), so scrolling content doesn't move it. */
+    if (t != NULL && t->dark) {
+        float wx = 0, wy = 0, ww = 0;
+        guix_window_pos(&wx, &wy);
+        guix_window_size(&ww, NULL);
+        float r = 10.0f * guix_dpi_scale();
+        guix_draw_line(wx + r * 0.7f, wy + 1.0f, wx + ww - r * 0.7f, wy + 1.0f,
+                       guix_rgbaf(1, 1, 1, 0.06f), 1.0f);
+    }
     /* Always return true. imgui requires EndChild() to be called even when
      * BeginChild() reports the child as culled, and callers use the
      * `if (gui_card_begin(...)) { ... gui_card_end(); }` shape — returning

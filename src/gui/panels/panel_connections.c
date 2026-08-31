@@ -5,7 +5,14 @@
 #include "gui_imgui.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+/* Scratch for Copy/Export: the filtered rows, in display order. File-scope
+ * static rather than a stack array — 512 events are ~270 KB, which does not
+ * belong on the GUI thread's stack (the unfiltered evs[] there is plenty). */
+static pmx_conn_event g_export_scratch[512];
 
 static void verdict_color(const gui_theme *t, pmx_verdict v, const float **c) {
     switch (v) {
@@ -16,23 +23,175 @@ static void verdict_color(const gui_theme *t, pmx_verdict v, const float **c) {
     }
 }
 
+/* Case-insensitive substring (strcasestr is not portable to MSVC). */
+static bool ci_contains(const char *hay, const char *needle) {
+    if (needle == NULL || needle[0] == '\0') {
+        return true;
+    }
+    if (hay == NULL) {
+        return false;
+    }
+    size_t nlen = strlen(needle);
+    for (; *hay != '\0'; hay++) {
+        size_t i = 0;
+        for (; i < nlen; i++) {
+            char a = hay[i], b = needle[i];
+            if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+            if (a == '\0' || a != b) {
+                break;
+            }
+        }
+        if (i == nlen) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool event_matches(const gui_app *app, const pmx_conn_event *e) {
+    if (app->conn_verdict != 0 && (int)e->verdict != app->conn_verdict - 1) {
+        return false;
+    }
+    const char *f = app->conn_filter;
+    if (f[0] == '\0') {
+        return true;
+    }
+    char port[16];
+    snprintf(port, sizeof(port), "%u", (unsigned)e->port);
+    return ci_contains(e->app_name, f) || ci_contains(e->host, f) ||
+           ci_contains(e->via_label, f) || ci_contains(e->rule_name, f) ||
+           ci_contains(port, f);
+}
+
+/* Wall-clock HH:MM:SS for an event's monotonic timestamp. */
+static void event_clock(uint64_t ts_ms, char *buf, size_t n) {
+    uint64_t age_ms = pmx_now_ms();
+    age_ms = age_ms > ts_ms ? age_ms - ts_ms : 0;
+    time_t wall = time(NULL) - (time_t)(age_ms / 1000u);
+    struct tm tmv;
+    memset(&tmv, 0, sizeof(tmv));
+#if defined(_WIN32)
+    localtime_s(&tmv, &wall);
+#else
+    localtime_r(&wall, &tmv);
+#endif
+    strftime(buf, n, "%H:%M:%S", &tmv);
+}
+
+/* Export destination: "<profile dir>\connections-YYYYmmdd-HHMMSS.csv". */
+static void export_path(const gui_app *app, char *buf, size_t n) {
+    char dir[PMX_MAX_PATH];
+    pmx_strlcpy(dir, app->profile_path, sizeof(dir));
+    char *slash = strrchr(dir, '\\');
+    char *fslash = strrchr(dir, '/');
+    if (fslash != NULL && (slash == NULL || fslash > slash)) {
+        slash = fslash;
+    }
+    if (slash != NULL) {
+        *slash = '\0';
+    } else {
+        pmx_strlcpy(dir, ".", sizeof(dir));
+    }
+    char stamp[32];
+    time_t now = time(NULL);
+    struct tm tmv;
+    memset(&tmv, 0, sizeof(tmv));
+#if defined(_WIN32)
+    localtime_s(&tmv, &now);
+#else
+    localtime_r(&now, &tmv);
+#endif
+    strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tmv);
+    snprintf(buf, n, "%s%cconnections-%s.csv", dir,
+#if defined(_WIN32)
+             '\\',
+#else
+             '/',
+#endif
+             stamp);
+}
+
 static void tab_connections(gui_app *app) {
     const gui_theme *t = &app->theme;
     const float s = guix_dpi_scale();
 
     pmx_conn_event evs[512];
-    size_t n = pmx_engine_recent_events(app->engine, evs, 512);
+    size_t total = pmx_engine_recent_events(app->engine, evs, 512);
 
-    char cnt[48];
-    snprintf(cnt, sizeof(cnt), "%zu event%s", n, n == 1 ? "" : "s");
+    /* Filter into an index list so Copy/Export sees exactly what the table
+     * shows. */
+    static size_t shown[512];
+    size_t n = 0;
+    for (size_t i = 0; i < total; i++) {
+        if (event_matches(app, &evs[i])) {
+            shown[n++] = i;
+        }
+    }
+
+    /* Toolbar: filter box, verdict filter, then counts + actions. */
+    igSetNextItemWidth(220 * s);
+    igInputTextWithHint("##connfilter", "Filter app, host or rule",
+                        app->conn_filter, sizeof(app->conn_filter), 0, NULL,
+                        NULL);
+    igSameLine(0, 8 * s);
+    static const char *const kVerdicts[] = {"All verdicts", "Direct", "Proxy",
+                                            "Block"};
+    /* Combo order follows pmx_verdict (DIRECT=0, PROXY=1, BLOCK=2) + 1. */
+    igSetNextItemWidth(130 * s);
+    igCombo_Str_arr("##connverdict", &app->conn_verdict, kVerdicts, 4, -1);
+
+    igSameLine(0, 12 * s);
+    char cnt[64];
+    if (n == total) {
+        snprintf(cnt, sizeof(cnt), "%zu event%s", total, total == 1 ? "" : "s");
+    } else {
+        snprintf(cnt, sizeof(cnt), "%zu of %zu", n, total);
+    }
     igTextDisabled("%s", cnt);
+
     igSameLine(0, 10 * s);
     {
         float aw = 0;
         guix_content_avail(&aw, NULL);
-        igDummy(v2(aw - 80 * s, 1));
-        igSameLine(0, 0);
+        float used = gui_button_width("Copy", true, 0) +
+                     gui_button_width("Export CSV", true, 0) +
+                     gui_button_width("Clear", true, 0) + 16 * s;
+        if (aw > used) {
+            igDummy(v2(aw - used, 1));
+            igSameLine(0, 0);
+        }
     }
+    if (gui_ghost_button("Copy", GUI_ICON_LIST) && n > 0) {
+        for (size_t i = 0; i < n; i++) {
+            g_export_scratch[i] = evs[shown[i]];
+        }
+        char *csv = NULL;
+        if (pmx_events_to_csv(g_export_scratch, n, pmx_now_ms(),
+                              (int64_t)time(NULL), &csv) == PMX_OK) {
+            igSetClipboardText(csv);
+            pmx_export_string_free(csv);
+            gui_app_status(app, "Copied the visible rows as CSV.");
+        }
+    }
+    igSameLine(0, 4 * s);
+    if (gui_ghost_button("Export CSV", GUI_ICON_DOWN) && n > 0) {
+        for (size_t i = 0; i < n; i++) {
+            g_export_scratch[i] = evs[shown[i]];
+        }
+        char path[PMX_MAX_PATH + 64];
+        export_path(app, path, sizeof(path));
+        if (pmx_events_csv_save(g_export_scratch, n, pmx_now_ms(),
+                                (int64_t)time(NULL), path) == PMX_OK) {
+            char msg[PMX_MAX_MSG];
+            snprintf(msg, sizeof(msg), "Exported to %s", path);
+            gui_app_status(app, msg);
+            PMX_LOGI("connections exported: %s (%zu rows)", path, n);
+        } else {
+            gui_app_status(app, "Export failed (could not write the file).");
+        }
+    }
+    igSameLine(0, 4 * s);
     if (gui_ghost_button("Clear", GUI_ICON_TRASH)) {
         pmx_engine_clear_events(app->engine);
     }
@@ -43,7 +202,7 @@ static void tab_connections(gui_app *app) {
     ImGuiTableFlags tf = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
                          ImGuiTableFlags_BordersInnerH |
                          ImGuiTableFlags_SizingStretchProp;
-    if (n == 0) {
+    if (total == 0) {
         igPushStyleColor_Vec4(ImGuiCol_Text,
                               v4(t->text_faint[0], t->text_faint[1], t->text_faint[2], 1));
         igTextWrapped("No connections captured yet. Start the engine (demo traffic "
@@ -51,30 +210,46 @@ static void tab_connections(gui_app *app) {
         igPopStyleColor(1);
         return;
     }
-    if (igBeginTable("##conns", 5, tf, v2(0, ah), 0)) {
+    if (n == 0) {
+        igPushStyleColor_Vec4(ImGuiCol_Text,
+                              v4(t->text_faint[0], t->text_faint[1], t->text_faint[2], 1));
+        igTextWrapped("Nothing matches the filter.");
+        igPopStyleColor(1);
+        return;
+    }
+    if (igBeginTable("##conns", 6, tf, v2(0, ah), 0)) {
+        igTableSetupColumn("Time", ImGuiTableColumnFlags_WidthFixed, 74 * s, 0);
         igTableSetupColumn("App", ImGuiTableColumnFlags_WidthStretch, 0.20f, 0);
-        igTableSetupColumn("Target", ImGuiTableColumnFlags_WidthStretch, 0.34f, 0);
+        igTableSetupColumn("Target", ImGuiTableColumnFlags_WidthStretch, 0.32f, 0);
         igTableSetupColumn("Verdict", ImGuiTableColumnFlags_WidthFixed, 90 * s, 0);
         igTableSetupColumn("Via", ImGuiTableColumnFlags_WidthStretch, 0.22f, 0);
         igTableSetupColumn("Rule", ImGuiTableColumnFlags_WidthStretch, 0.22f, 0);
         igTableSetupScrollFreeze(0, 1);
         igTableHeadersRow();
-        for (size_t i = 0; i < n; i++) {
-            pmx_conn_event *e = &evs[i];
+        for (size_t k = 0; k < n; k++) {
+            pmx_conn_event *e = &evs[shown[k]];
             igTableNextRow(0, 0);
             igTableSetColumnIndex(0);
-            igTextUnformatted(e->app_name, NULL);
+            char when[16];
+            event_clock(e->ts_ms, when, sizeof(when));
+            igPushStyleColor_Vec4(ImGuiCol_Text, v4(t->text_faint[0],
+                                                    t->text_faint[1],
+                                                    t->text_faint[2], 1));
+            igTextUnformatted(when, NULL);
+            igPopStyleColor(1);
             igTableSetColumnIndex(1);
+            igTextUnformatted(e->app_name, NULL);
+            igTableSetColumnIndex(2);
             char tgt[300];
             snprintf(tgt, sizeof(tgt), "%s:%u", e->host, (unsigned)e->port);
             igTextUnformatted(tgt, NULL);
-            igTableSetColumnIndex(2);
+            igTableSetColumnIndex(3);
             const float *vc = NULL;
             verdict_color(t, e->verdict, &vc);
             gui_status_pill(pmx_verdict_str(e->verdict), vc);
-            igTableSetColumnIndex(3);
-            igTextUnformatted(e->via_label, NULL);
             igTableSetColumnIndex(4);
+            igTextUnformatted(e->via_label, NULL);
+            igTableSetColumnIndex(5);
             igTextUnformatted(e->rule_name, NULL);
         }
         if (app->log_autoscroll) {
@@ -92,6 +267,34 @@ static void tab_log(gui_app *app) {
     igSameLine(0, 8 * s);
     gui_toggle("##logscroll", &app->log_autoscroll);
     igSameLine(0, 16 * s);
+    if (gui_ghost_button("Copy log", GUI_ICON_LIST)) {
+        /* Join the visible ring into one text blob for the clipboard. */
+        size_t cap = 0;
+        pmx_mutex_lock(app->log_mutex);
+        for (size_t i = 0; i < app->log_len; i++) {
+            size_t idx = (app->log_head + i) % GUI_LOG_CAP;
+            cap += strlen(app->log[idx].text) + 1;
+        }
+        char *blob = (char *)malloc(cap + 1);
+        if (blob != NULL) {
+            size_t off = 0;
+            for (size_t i = 0; i < app->log_len; i++) {
+                size_t idx = (app->log_head + i) % GUI_LOG_CAP;
+                size_t len = strlen(app->log[idx].text);
+                memcpy(blob + off, app->log[idx].text, len);
+                off += len;
+                blob[off++] = '\n';
+            }
+            blob[off] = '\0';
+        }
+        pmx_mutex_unlock(app->log_mutex);
+        if (blob != NULL) {
+            igSetClipboardText(blob);
+            free(blob);
+            gui_app_status(app, "Log copied to the clipboard.");
+        }
+    }
+    igSameLine(0, 8 * s);
     if (gui_ghost_button("Clear log", GUI_ICON_TRASH)) {
         pmx_mutex_lock(app->log_mutex);
         app->log_len = 0;
@@ -127,10 +330,15 @@ void panel_connections(gui_app *app) {
     /* This card must FILL the remaining height, not auto-size: the scrolling
      * table inside sizes itself from the space left over, and an auto-resizing
      * parent would collapse it to nothing (rows clipped away). */
+    const gui_theme *t = &app->theme;
     float availw = 0, availh = 0;
     guix_content_avail(&availw, &availh);
     if (gui_card_begin("##connscard", availh > 0 ? availh : 0)) {
         gui_section_header(GUI_ICON_ROUTE, "Connections & log", NULL);
+        igSameLine(0, 10.0f * guix_dpi_scale());
+        bool running = pmx_engine_is_running(app->engine);
+        gui_status_pill_live(running ? "Streaming" : "Idle",
+                             running ? t->accent : t->text_faint, running);
         gui_vspace(6.0f * guix_dpi_scale());
         if (igBeginTabBar("##conntabs", 0)) {
             if (igBeginTabItem("Live connections", NULL, 0)) {

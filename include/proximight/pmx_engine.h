@@ -49,6 +49,24 @@ typedef struct pmx_engine_status {
     bool backend_can_block;
     char backend_name[PMX_MAX_LABEL];
     pmx_lockdown_state lockdown_state;
+
+    /* What the backend ACTUALLY does with a PROXY verdict it cannot fulfil
+     * (unresolvable chain, IPv6, UDP): true = block it, false = let it out
+     * DIRECT and unproxied.
+     *
+     * This is NOT simply `lockdown.mode != FAIL_OPEN`. The engine derives that
+     * policy once, in pmx_engine_start(), and hands it to the backend — nothing
+     * re-pushes it while running. So editing the lockdown mode mid-run changes
+     * the profile but NOT what is being enforced, until the next Start. Any UI
+     * that tells the user whether a flow would be blocked must read THIS, not
+     * the live profile, or it will promise protection the engine is not
+     * providing. While stopped this reports what the next Start would latch.
+     *
+     * `lockdown_change_pending` is true when the two disagree — i.e. the user
+     * has edited the mode since Start and must restart the engine for it to
+     * take effect. */
+    bool cannot_proxy_blocks;
+    bool lockdown_change_pending;
     uint64_t flows_total;
     uint64_t flows_proxied;
     uint64_t flows_direct;

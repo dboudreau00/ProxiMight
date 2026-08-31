@@ -73,8 +73,36 @@ proximight.exe --panel=connections --autostart
 ```
 
 Other flags: `--import-vpn=<path>` imports an `.ovpn`/`.conf` at startup,
-`--trace=<host>` kicks off a network-path scan, and `--backend=platform`
-switches to the real WinDivert backend (needs Administrator).
+`--trace=<host>` kicks off a network-path scan, `--backend=platform`
+switches to the real WinDivert backend (needs Administrator), and
+`--dump-events=<path>` writes the connections log as CSV on exit — the
+scriptable twin of the Connections panel's **Export CSV** button:
+
+```bash
+proximight.exe --autostart --dump-events=run.csv
+```
+
+`--test-conn=<app>,<host>,<port>` pre-fills the Rules panel's connection
+tester and opens it, so the resolver's verdict for a given connection can be
+checked without clicking (synthetic mouse input does not reach GLFW):
+
+```bash
+proximight.exe --test-conn=chrome.exe,10.0.0.5,443
+```
+
+## UI state
+
+Machine-local UI preferences (theme, last panel, window size/position,
+minimize-to-tray) live in `ui.json` next to the profile
+(`%APPDATA%\ProxiMight\` on Windows). It is plain JSON, holds nothing
+sensitive, and a damaged or hand-mangled file degrades to defaults rather than
+failing. Delete it to reset the window.
+
+## Keyboard shortcuts
+
+`Ctrl+S` saves the profile, `Ctrl+1`…`Ctrl+9` jump between sections,
+`Ctrl+P` starts/stops proxifying, `Ctrl+Q` quits (the profile is saved on
+exit either way).
 
 ## What gets built
 

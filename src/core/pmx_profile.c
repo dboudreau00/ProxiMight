@@ -239,6 +239,34 @@ pmx_status pmx_profile_remove_proxy(pmx_profile *pf, pmx_id id) {
     return PMX_OK;
 }
 
+/* Write "<src> (copy)" into a fixed label buffer; a nameless source still gets
+ * a visible name. snprintf truncates safely when the suffix doesn't fit. */
+static void label_with_copy_suffix(char *dst, size_t cap, const char *src) {
+    if (src == NULL || src[0] == '\0') {
+        pmx_strlcpy(dst, "(copy)", cap);
+        return;
+    }
+    snprintf(dst, cap, "%s (copy)", src);
+}
+
+pmx_proxy *pmx_profile_duplicate_proxy(pmx_profile *pf, pmx_id id) {
+    const pmx_proxy *src = pmx_profile_find_proxy_c(pf, id);
+    if (src == NULL) {
+        return NULL;
+    }
+    /* Copy by value BEFORE appending: growing the array may move it. */
+    pmx_proxy tmp = *src;
+    pmx_proxy *np = pmx_profile_add_proxy(pf);
+    if (np == NULL) {
+        return NULL;
+    }
+    pmx_id nid = np->id;
+    *np = tmp;
+    np->id = nid;
+    label_with_copy_suffix(np->label, sizeof(np->label), tmp.label);
+    return np;
+}
+
 /* -------------------------------------------------------------------- rules */
 
 static pmx_rule *append_rule(pmx_profile *pf) {
@@ -310,6 +338,35 @@ pmx_status pmx_profile_move_rule(pmx_profile *pf, size_t from, size_t to) {
     return PMX_OK;
 }
 
+pmx_rule *pmx_profile_duplicate_rule(pmx_profile *pf, pmx_id id) {
+    if (pf == NULL) {
+        return NULL;
+    }
+    size_t orig_idx = pf->rule_count;
+    for (size_t i = 0; i < pf->rule_count; i++) {
+        if (pf->rules[i].id == id) {
+            orig_idx = i;
+            break;
+        }
+    }
+    if (orig_idx == pf->rule_count) {
+        return NULL;
+    }
+    pmx_rule tmp = pf->rules[orig_idx];
+    pmx_rule *nr = pmx_profile_add_rule(pf);
+    if (nr == NULL) {
+        return NULL;
+    }
+    pmx_id nid = nr->id;
+    *nr = tmp;
+    nr->id = nid;
+    label_with_copy_suffix(nr->name, sizeof(nr->name), tmp.name);
+    /* Slot it right behind the original: rules are first-match-wins, so an
+     * unedited copy there changes nothing — duplicating never changes routing. */
+    pmx_profile_move_rule(pf, pf->rule_count - 1, orig_idx + 1);
+    return &pf->rules[orig_idx + 1];
+}
+
 /* ------------------------------------------------------------------- chains */
 
 static pmx_chain *append_chain(pmx_profile *pf) {
@@ -368,6 +425,23 @@ pmx_status pmx_profile_remove_chain(pmx_profile *pf, pmx_id id) {
         }
     }
     return PMX_ERR_NOT_FOUND;
+}
+
+pmx_chain *pmx_profile_duplicate_chain(pmx_profile *pf, pmx_id id) {
+    const pmx_chain *src = pmx_profile_find_chain_c(pf, id);
+    if (src == NULL) {
+        return NULL;
+    }
+    pmx_chain tmp = *src;
+    pmx_chain *nc = pmx_profile_add_chain(pf);
+    if (nc == NULL) {
+        return NULL;
+    }
+    pmx_id nid = nc->id;
+    *nc = tmp;
+    nc->id = nid;
+    label_with_copy_suffix(nc->label, sizeof(nc->label), tmp.label);
+    return nc;
 }
 
 /* --------------------------------------------------------------------- VPNs */
@@ -633,6 +707,7 @@ pmx_status pmx_profile_to_json(const pmx_profile *pf, char **out) {
     cJSON_AddBoolToObject(st, "dns_through_proxy", pf->settings.dns_through_proxy);
     cJSON_AddBoolToObject(st, "demo_traffic", pf->settings.demo_traffic);
     cJSON_AddNumberToObject(st, "demo_interval_ms", pf->settings.demo_interval_ms);
+    cJSON_AddBoolToObject(st, "autostart", pf->settings.autostart);
     cJSON *ck = cJSON_AddObjectToObject(st, "check");
     cJSON_AddStringToObject(ck, "probe_host", pf->settings.check.probe_host);
     cJSON_AddNumberToObject(ck, "probe_port", pf->settings.check.probe_port);
@@ -775,6 +850,7 @@ pmx_status pmx_profile_from_json(pmx_profile *pf, const char *json) {
         pf->settings.dns_through_proxy = pmx_json_bool(st, "dns_through_proxy", true);
         pf->settings.demo_traffic = pmx_json_bool(st, "demo_traffic", true);
         pf->settings.demo_interval_ms = pmx_json_int(st, "demo_interval_ms", 1500);
+        pf->settings.autostart = pmx_json_bool(st, "autostart", false);
         pmx_json_str_into(st, "wireguard_path", pf->settings.wireguard_path,
                           sizeof(pf->settings.wireguard_path), "");
         pmx_json_str_into(st, "openvpn_path", pf->settings.openvpn_path,

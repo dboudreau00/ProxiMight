@@ -148,8 +148,121 @@ static void rule_editor(gui_app *app, pmx_rule *r, size_t index) {
         pmx_profile_move_rule(pf, index, index + 1);
     }
     igSameLine(0, 8 * s);
+    pmx_id duplicate_id = PMX_ID_NONE;
+    if (gui_secondary_button("Duplicate", GUI_ICON_PLUS)) {
+        duplicate_id = r->id;
+    }
+    igSameLine(0, 8 * s);
     if (gui_danger_button("Delete", GUI_ICON_TRASH)) {
         gui_app_request_delete(app, 1, r->id, r->name);
+    }
+    if (duplicate_id != PMX_ID_NONE) {
+        /* NOTE: this reallocates pf->rules — r is dead after this call, which
+         * is why the duplicate happens dead last in the editor. */
+        pmx_rule *nr = pmx_profile_duplicate_rule(pf, duplicate_id);
+        if (nr != NULL) {
+            gui_app_status(app, "Rule duplicated (inserted below; edit away).");
+        }
+    }
+}
+
+/* "Would this connection match?" — resolves a hand-typed query against the
+ * live profile with the exact engine code path, so rule debugging stops being
+ * guesswork. */
+static void rule_tester(gui_app *app) {
+    const gui_theme *t = &app->theme;
+    const float s = guix_dpi_scale();
+    pmx_profile *pf = pmx_engine_profile(app->engine);
+
+    gui_section_header(GUI_ICON_REFRESH, "Test a connection",
+                       "Type what an app would do; see which rule decides it.");
+    gui_vspace(6 * s);
+
+    if (igBeginTable("##testercols", 3, 0, v2(0, 0), 0)) {
+        igTableSetupColumn("a", ImGuiTableColumnFlags_WidthStretch, 0.35f, 0);
+        igTableSetupColumn("h", ImGuiTableColumnFlags_WidthStretch, 0.45f, 0);
+        igTableSetupColumn("p", ImGuiTableColumnFlags_WidthStretch, 0.20f, 0);
+        igTableNextRow(0, 0);
+        igTableSetColumnIndex(0);
+        gui_field_label("Application");
+        gui_input_text("##tstapp", "chrome.exe", app->test_app,
+                       sizeof(app->test_app), false);
+        igTableSetColumnIndex(1);
+        gui_field_label("Target host / IP");
+        gui_input_text("##tsthost", "10.0.0.5", app->test_host,
+                       sizeof(app->test_host), false);
+        igTableSetColumnIndex(2);
+        gui_field_label("Port");
+        gui_input_int("##tstport", &app->test_port, 1, 65535);
+        igEndTable();
+    }
+    gui_vspace(6 * s);
+
+    if (app->test_app[0] == '\0' && app->test_host[0] == '\0') {
+        igTextDisabled("Fill in an application and/or host to see the verdict.");
+        return;
+    }
+
+    pmx_conn_query q;
+    memset(&q, 0, sizeof(q));
+    q.app_name = app->test_app[0] != '\0' ? app->test_app : NULL;
+    q.host = app->test_host[0] != '\0' ? app->test_host : NULL;
+    q.port = (pmx_port)app->test_port;
+    pmx_decision d = pmx_resolve_with_profile(pf, &q);
+
+    const float *vc = t->text_dim;
+    if (d.verdict == PMX_VERDICT_PROXY) vc = t->accent;
+    else if (d.verdict == PMX_VERDICT_DIRECT) vc = t->ok;
+    else if (d.verdict == PMX_VERDICT_BLOCK) vc = t->danger;
+
+    gui_status_pill(pmx_verdict_str(d.verdict), vc);
+    igSameLine(0, 10 * s);
+    char line[192];
+    if (d.verdict == PMX_VERDICT_PROXY) {
+        snprintf(line, sizeof(line), "rule \"%s\"  •  via %s", d.rule_name,
+                 d.via_label);
+    } else {
+        snprintf(line, sizeof(line), "rule \"%s\"", d.rule_name);
+    }
+    igPushStyleColor_Vec4(ImGuiCol_Text,
+                          v4(t->text_dim[0], t->text_dim[1], t->text_dim[2], 1));
+    igTextUnformatted(line, NULL);
+    igPopStyleColor(1);
+
+    if (d.verdict == PMX_VERDICT_PROXY && d.via_count == 0) {
+        gui_vspace(4 * s);
+        /* What actually happens to an unresolvable target depends on the
+         * lockdown mode — and specifically on the mode the ENGINE latched at
+         * Start, not the one currently in the profile (nothing re-pushes it
+         * while running; see pmx_engine.h). Reading the live value would let
+         * this promise fail-closed protection while the running engine is
+         * still leaking, which is the worst way to be wrong. */
+        pmx_engine_status est;
+        memset(&est, 0, sizeof(est));
+        pmx_engine_get_status(app->engine, &est);
+        if (!est.cannot_proxy_blocks) {
+            gui_note(GUI_ICON_SHIELD,
+                     "This target cannot be fully resolved (a hop is missing "
+                     "or disabled) — and lockdown is FAIL OPEN, so the engine "
+                     "would let this connection go out DIRECT, unproxied. "
+                     "Switch lockdown off Fail open to block it instead.",
+                     t->danger);
+        } else {
+            gui_note(GUI_ICON_SHIELD,
+                     "This target cannot be fully resolved (a hop is missing "
+                     "or disabled), so the engine would FAIL CLOSED and block "
+                     "the connection rather than under-proxy it.",
+                     t->warn);
+        }
+        if (est.lockdown_change_pending) {
+            gui_vspace(4 * s);
+            gui_note(GUI_ICON_REFRESH,
+                     "You changed the lockdown mode after starting the engine. "
+                     "The verdict above is what the engine is ENFORCING now "
+                     "(latched at Start) — Stop and Start it to apply the new "
+                     "mode.",
+                     t->warn);
+        }
     }
 }
 
@@ -291,6 +404,12 @@ void panel_rules(gui_app *app) {
                 igTextWrapped("Select a rule above to edit it.");
                 igPopStyleColor(1);
             }
+            gui_card_end();
+        }
+
+        gui_vspace(12 * s);
+        if (gui_card_begin("##ruletester", 0)) {
+            rule_tester(app);
             gui_card_end();
         }
     }

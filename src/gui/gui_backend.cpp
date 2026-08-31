@@ -13,10 +13,15 @@
 
 #if defined(_WIN32)
 #include <windows.h>
-#include <commdlg.h> /* GetOpenFileNameA — windows.h omits it under LEAN_AND_MEAN */
-#include <dwmapi.h>  /* DwmSetWindowAttribute — title-bar tinting */
+#include <commdlg.h>  /* GetOpenFileNameA — windows.h omits it under LEAN_AND_MEAN */
+#include <dwmapi.h>   /* DwmSetWindowAttribute — title-bar tinting */
+#include <shellapi.h> /* Shell_NotifyIconW (tray), ShellExecuteW (open folder) */
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h> /* glfwGetWin32Window */
+
+extern "C" {
+#include "gui_icons.h" /* gui_icon_chain_rgba — tray icon pixels (C linkage) */
+}
 
 /* Present since the Windows 11 SDK; spelled out so an older SDK still builds.
  * DWMWA_USE_IMMERSIVE_DARK_MODE was 19 on Windows 10 builds 18985-19040 and 20
@@ -34,10 +39,16 @@
 #ifndef DWMWA_TEXT_COLOR
 #define DWMWA_TEXT_COLOR 36
 #endif
+#else
+#include <sys/wait.h> /* waitpid — guix_open_folder's shell-free launcher */
+#include <unistd.h>   /* fork/execlp */
 #endif
 
+#include <cmath>
 #include <cstdio>
 #include <cstddef>
+#include <cstdlib>
+#include <cstring>
 
 namespace {
 GLFWwindow *g_window = nullptr;
@@ -172,6 +183,327 @@ void guix_set_window_title(const char *title) {
         glfwSetWindowTitle(g_window, title);
     }
 }
+
+void guix_poll_events(void) { glfwPollEvents(); }
+
+/* ---- window state ------------------------------------------------------- */
+
+bool guix_window_visible(void) {
+    return g_window && glfwGetWindowAttrib(g_window, GLFW_VISIBLE) == GLFW_TRUE;
+}
+bool guix_window_minimized(void) {
+    return g_window && glfwGetWindowAttrib(g_window, GLFW_ICONIFIED) == GLFW_TRUE;
+}
+void guix_window_hide(void) {
+    if (g_window) {
+        glfwHideWindow(g_window);
+    }
+}
+void guix_window_show(void) {
+    if (g_window) {
+        glfwShowWindow(g_window);
+        glfwRestoreWindow(g_window);
+        glfwFocusWindow(g_window);
+    }
+}
+
+void guix_window_get_geometry(int *x, int *y, int *w, int *h, bool *maximized) {
+    int px = 0, py = 0, pw = 0, ph = 0;
+    bool maxed = false;
+    if (g_window) {
+        glfwGetWindowPos(g_window, &px, &py);
+        glfwGetWindowSize(g_window, &pw, &ph);
+        maxed = glfwGetWindowAttrib(g_window, GLFW_MAXIMIZED) == GLFW_TRUE;
+    }
+    if (x) *x = px;
+    if (y) *y = py;
+    if (w) *w = pw;
+    if (h) *h = ph;
+    if (maximized) *maximized = maxed;
+}
+
+void guix_window_apply_geometry(int x, int y, int w, int h, bool has_pos,
+                                bool maximized) {
+    if (g_window == nullptr) {
+        return;
+    }
+    if (w > 0 && h > 0) {
+        glfwSetWindowSize(g_window, w, h);
+    }
+    if (has_pos) {
+        // Only restore a position that still lands somewhere grabbable: the
+        // title-bar region must intersect a connected monitor's work area, or
+        // a window last seen on an unplugged display comes back unreachable.
+        int count = 0;
+        GLFWmonitor **mons = glfwGetMonitors(&count);
+        bool on_screen = false;
+        for (int i = 0; i < count && !on_screen; i++) {
+            int mx = 0, my = 0, mw = 0, mh = 0;
+            glfwGetMonitorWorkarea(mons[i], &mx, &my, &mw, &mh);
+            const int margin = 50;
+            if (x + margin < mx + mw && x + w - margin > mx && y >= my - 8 &&
+                y + margin < my + mh) {
+                on_screen = true;
+            }
+        }
+        if (on_screen) {
+            glfwSetWindowPos(g_window, x, y);
+        }
+    }
+    if (maximized) {
+        glfwMaximizeWindow(g_window);
+    }
+}
+
+/* ---- system tray --------------------------------------------------------- */
+
+#if defined(_WIN32)
+namespace {
+constexpr UINT kTrayMsg = WM_APP + 41;
+constexpr UINT kTrayId = 1;
+constexpr UINT kCmdShow = 1, kCmdToggle = 2, kCmdQuit = 3;
+
+WNDPROC g_prev_wndproc = nullptr;
+UINT g_taskbar_created_msg = 0;
+HICON g_tray_hicon = nullptr;
+bool g_tray_active = false;
+bool g_tray_running = false;
+
+// WndProc and poller run on the same thread (glfwPollEvents dispatches), so a
+// plain ring needs no lock.
+int g_tray_queue[16];
+int g_tray_queue_n = 0;
+
+void tray_push(int ev) {
+    if (g_tray_queue_n < (int)(sizeof(g_tray_queue) / sizeof(g_tray_queue[0]))) {
+        g_tray_queue[g_tray_queue_n++] = ev;
+    }
+}
+
+void tray_fill_nid(NOTIFYICONDATAW *nid, HWND hwnd) {
+    std::memset(nid, 0, sizeof(*nid));
+    nid->cbSize = sizeof(*nid);
+    nid->hWnd = hwnd;
+    nid->uID = kTrayId;
+    nid->uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid->uCallbackMessage = kTrayMsg;
+    nid->hIcon = g_tray_hicon;
+    wcsncpy_s(nid->szTip, g_tray_running ? L"ProxiMight — proxifying"
+                                         : L"ProxiMight — idle",
+              _TRUNCATE);
+}
+
+HICON tray_make_icon(void) {
+    const int size = GetSystemMetrics(SM_CXSMICON) >= 24 ? 32 : 16;
+    unsigned char rgba[32 * 32 * 4];
+    gui_icon_chain_rgba(size, rgba);
+    // CreateIconIndirect wants BGRA rows.
+    unsigned char bgra[32 * 32 * 4];
+    for (int i = 0; i < size * size; i++) {
+        bgra[i * 4 + 0] = rgba[i * 4 + 2];
+        bgra[i * 4 + 1] = rgba[i * 4 + 1];
+        bgra[i * 4 + 2] = rgba[i * 4 + 0];
+        bgra[i * 4 + 3] = rgba[i * 4 + 3];
+    }
+    HBITMAP color = CreateBitmap(size, size, 1, 32, bgra);
+    // CreateBitmap with NULL bits leaves the contents UNDEFINED. For an
+    // ICONINFO AND-mask that means random transparency; supply zeros (mask 0 ==
+    // "use the colour pixel", which is what the 32-bpp alpha channel is for).
+    // Rows are DWORD-aligned: 1bpp -> (size + 31) / 32 DWORDs per row.
+    unsigned char mask_bits[32 * 4] = {0};
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, mask_bits);
+    HICON icon = nullptr;
+    if (color && mask) {
+        ICONINFO ii;
+        std::memset(&ii, 0, sizeof(ii));
+        ii.fIcon = TRUE;
+        ii.hbmColor = color;
+        ii.hbmMask = mask;
+        icon = CreateIconIndirect(&ii);
+    }
+    if (color) DeleteObject(color);
+    if (mask) DeleteObject(mask);
+    return icon;
+}
+
+LRESULT CALLBACK tray_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == kTrayMsg && g_tray_active) {
+        switch (LOWORD(lp)) {
+        case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK:
+            tray_push(GUIX_TRAY_SHOW);
+            break;
+        case WM_RBUTTONUP:
+        case WM_CONTEXTMENU: {
+            HMENU menu = CreatePopupMenu();
+            if (menu == nullptr) {
+                break;
+            }
+            AppendMenuW(menu, MF_STRING, kCmdShow, L"Show ProxiMight");
+            AppendMenuW(menu, MF_STRING, kCmdToggle,
+                        g_tray_running ? L"Stop proxifying" : L"Start proxifying");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(menu, MF_STRING, kCmdQuit, L"Quit");
+            POINT pt;
+            GetCursorPos(&pt);
+            // Required, or the menu never dismisses on an outside click.
+            SetForegroundWindow(hwnd);
+            UINT cmd = (UINT)TrackPopupMenu(
+                menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y,
+                0, hwnd, nullptr);
+            DestroyMenu(menu);
+            if (cmd == kCmdShow) tray_push(GUIX_TRAY_SHOW);
+            else if (cmd == kCmdToggle) tray_push(GUIX_TRAY_TOGGLE_ENGINE);
+            else if (cmd == kCmdQuit) tray_push(GUIX_TRAY_QUIT);
+            break;
+        }
+        default:
+            break;
+        }
+        return 0;
+    }
+    // Explorer restarted: every tray icon vanished, re-add ours. If the re-add
+    // FAILS the icon is gone for good, so clear g_tray_active — otherwise
+    // minimize-to-tray would keep hiding the window with nothing left to
+    // restore it from.
+    if (g_taskbar_created_msg != 0 && msg == g_taskbar_created_msg &&
+        g_tray_active) {
+        NOTIFYICONDATAW nid;
+        tray_fill_nid(&nid, hwnd);
+        if (!Shell_NotifyIconW(NIM_ADD, &nid)) {
+            g_tray_active = false;
+        }
+    }
+    return CallWindowProcW(g_prev_wndproc, hwnd, msg, wp, lp);
+}
+} // namespace
+
+bool guix_tray_init(void) {
+    if (g_window == nullptr || g_tray_active) {
+        return g_tray_active;
+    }
+    HWND hwnd = glfwGetWin32Window(g_window);
+    if (hwnd == nullptr) {
+        return false;
+    }
+    g_tray_hicon = tray_make_icon();
+    g_taskbar_created_msg = RegisterWindowMessageW(L"TaskbarCreated");
+    // Explorer broadcasts TaskbarCreated from a MEDIUM-integrity process. When
+    // ProxiMight runs elevated — the normal case, since the WinDivert backend
+    // needs Administrator — UIPI silently drops that broadcast, so the re-add
+    // handler below would never fire and the icon would stay gone after an
+    // Explorer restart. Let this one message through.
+    if (g_taskbar_created_msg != 0) {
+        ChangeWindowMessageFilterEx(hwnd, g_taskbar_created_msg, MSGFLT_ALLOW,
+                                    nullptr);
+    }
+    g_prev_wndproc = (WNDPROC)SetWindowLongPtrW(hwnd, GWLP_WNDPROC,
+                                                (LONG_PTR)tray_wndproc);
+    g_tray_active = true;
+    NOTIFYICONDATAW nid;
+    tray_fill_nid(&nid, hwnd);
+    if (!Shell_NotifyIconW(NIM_ADD, &nid)) {
+        // Roll the subclass back — a half-installed tray helps nobody.
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)g_prev_wndproc);
+        g_prev_wndproc = nullptr;
+        g_tray_active = false;
+        if (g_tray_hicon) {
+            DestroyIcon(g_tray_hicon);
+            g_tray_hicon = nullptr;
+        }
+        return false;
+    }
+    return true;
+}
+
+bool guix_tray_available(void) { return g_tray_active; }
+
+void guix_tray_set_state(bool engine_running) {
+    if (g_tray_running == engine_running) {
+        return;
+    }
+    g_tray_running = engine_running;
+    if (!g_tray_active || g_window == nullptr) {
+        return;
+    }
+    HWND hwnd = glfwGetWin32Window(g_window);
+    NOTIFYICONDATAW nid;
+    tray_fill_nid(&nid, hwnd);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+int guix_tray_poll(void) {
+    if (g_tray_queue_n == 0) {
+        return GUIX_TRAY_NONE;
+    }
+    int ev = g_tray_queue[0];
+    g_tray_queue_n--;
+    std::memmove(g_tray_queue, g_tray_queue + 1,
+                 (size_t)g_tray_queue_n * sizeof(g_tray_queue[0]));
+    return ev;
+}
+
+void guix_tray_shutdown(void) {
+    if (!g_tray_active) {
+        return;
+    }
+    HWND hwnd = g_window ? glfwGetWin32Window(g_window) : nullptr;
+    if (hwnd != nullptr) {
+        NOTIFYICONDATAW nid;
+        tray_fill_nid(&nid, hwnd);
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        if (g_prev_wndproc != nullptr) {
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)g_prev_wndproc);
+        }
+    }
+    g_prev_wndproc = nullptr;
+    g_tray_active = false;
+    if (g_tray_hicon) {
+        DestroyIcon(g_tray_hicon);
+        g_tray_hicon = nullptr;
+    }
+}
+
+void guix_open_folder(const char *dir) {
+    if (dir == nullptr || dir[0] == '\0') {
+        return;
+    }
+    wchar_t wdir[1024];
+    if (MultiByteToWideChar(CP_UTF8, 0, dir, -1, wdir, 1024) > 0) {
+        ShellExecuteW(nullptr, L"open", wdir, nullptr, nullptr, SW_SHOWNORMAL);
+    }
+}
+#else
+bool guix_tray_init(void) { return false; }
+bool guix_tray_available(void) { return false; }
+void guix_tray_set_state(bool engine_running) { (void)engine_running; }
+int guix_tray_poll(void) { return GUIX_TRAY_NONE; }
+void guix_tray_shutdown(void) {}
+
+void guix_open_folder(const char *dir) {
+    if (dir == nullptr || dir[0] == '\0') {
+        return;
+    }
+    // No shell. system("xdg-open \"%s\"") looks quoted but sh still expands
+    // $(...), backticks and $VAR inside double quotes, and an embedded '"'
+    // ends the quoting — and this path contains $HOME verbatim. fork+exec
+    // passes the directory as a plain argv element, injection-proof.
+#if defined(__APPLE__)
+    const char *tool = "open";
+#else
+    const char *tool = "xdg-open";
+#endif
+    pid_t pid = fork();
+    if (pid == 0) {
+        execlp(tool, tool, dir, (char *)nullptr);
+        _exit(127);
+    }
+    if (pid > 0) {
+        int status = 0;
+        (void)waitpid(pid, &status, 0); // openers detach fast; reap the child
+    }
+}
+#endif
 
 void guix_set_window_icon(const guix_icon_image *images, int count) {
     if (g_window == nullptr || images == nullptr || count <= 0) {
@@ -424,6 +756,83 @@ void guix_pop_clip(void) { ImGui::GetWindowDrawList()->PopClipRect(); }
 static void ring_rrect(ImDrawList *dl, float x0, float y0, float x1, float y1,
                        float rounding, ImU32 col, float thick) {
     dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), col, rounding, thick);
+}
+
+void guix_draw_sparkline(float x, float y, float w, float h,
+                         const float *values, int count, unsigned col_line,
+                         unsigned col_fill) {
+    if (values == nullptr || count < 2 || w <= 0.0f || h <= 0.0f) {
+        return;
+    }
+    float vmin = values[0], vmax = values[0];
+    for (int i = 1; i < count; i++) {
+        if (values[i] < vmin) vmin = values[i];
+        if (values[i] > vmax) vmax = values[i];
+    }
+    float span = vmax - vmin;
+    if (span <= 0.0f) {
+        span = 1.0f; // flat series draws a flat line, not a divide-by-zero
+    }
+    const float pad = 2.0f;
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    float px = 0.0f, py = 0.0f;
+    for (int i = 0; i < count; i++) {
+        float cx = x + ((float)i / (float)(count - 1)) * w;
+        float cy = y + h - pad - ((values[i] - vmin) / span) * (h - pad * 2.0f);
+        if (i > 0) {
+            if ((col_fill >> 24) != 0) {
+                // Trapezoid per segment: two top corners on the line, flat
+                // bottom — always convex, so AddQuadFilled is safe.
+                dl->AddQuadFilled(ImVec2(px, py), ImVec2(cx, cy),
+                                  ImVec2(cx, y + h), ImVec2(px, y + h),
+                                  (ImU32)col_fill);
+            }
+            dl->AddLine(ImVec2(px, py), ImVec2(cx, cy), (ImU32)col_line, 1.5f);
+        }
+        px = cx;
+        py = cy;
+    }
+    dl->AddCircleFilled(ImVec2(px, py), 2.0f, (ImU32)col_line, 8);
+}
+
+void guix_draw_glow_rect(float x0, float y0, float x1, float y1, unsigned col,
+                         float rounding, float spread) {
+    if (spread <= 0.0f) {
+        return;
+    }
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const unsigned peak_a = (col >> 24) & 0xFFu;
+    const unsigned rgb = col & 0x00FFFFFFu;
+    const int layers = 4;
+    for (int i = layers; i >= 1; i--) {
+        float e = spread * (float)i / (float)layers;
+        // Outer layers are the faintest; the halo overlaps toward the center.
+        unsigned a = (unsigned)((float)peak_a * (1.0f - (float)i / (layers + 1)) /
+                                (float)layers);
+        if (a == 0) {
+            continue;
+        }
+        dl->AddRectFilled(ImVec2(x0 - e, y0 - e), ImVec2(x1 + e, y1 + e),
+                          (ImU32)((a << 24) | rgb), rounding + e);
+    }
+}
+
+float guix_anim_toward(const char *id, float target, float speed) {
+    ImGuiStorage *st = ImGui::GetStateStorage();
+    ImGuiID key = ImGui::GetID(id);
+    // First sighting starts AT the target: widgets must not all animate from
+    // zero the frame a panel first appears.
+    float cur = st->GetFloat(key, target);
+    float dt = ImGui::GetIO().DeltaTime;
+    if (dt > 0.1f) {
+        dt = 0.1f; // a long hitch (window drag) must not overshoot
+    }
+    cur += (target - cur) * (1.0f - std::exp(-speed * dt));
+    if (std::fabs(cur - target) < 0.002f) {
+        cur = target;
+    }
+    st->SetFloat(key, cur);
+    return cur;
 }
 
 void guix_draw_chain_mark(float cx, float cy, float scale, unsigned col_a,

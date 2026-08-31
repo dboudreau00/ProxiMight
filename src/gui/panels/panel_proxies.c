@@ -134,8 +134,25 @@ static void proxy_editor(gui_app *app, pmx_proxy *p) {
         gui_app_status(app, "Testing proxy…");
     }
     igSameLine(0, 8 * s);
+    pmx_id duplicate_id = PMX_ID_NONE;
+    if (gui_secondary_button("Duplicate", GUI_ICON_PLUS)) {
+        duplicate_id = p->id;
+    }
+    igSameLine(0, 8 * s);
     if (gui_danger_button("Delete", GUI_ICON_TRASH)) {
         gui_app_request_delete(app, 0, p->id, p->label);
+    }
+    if (duplicate_id != PMX_ID_NONE) {
+        /* Deferred to the end: duplicating reallocates pf->proxies, and `p`
+         * (plus the check-result lookup above) points into the old array. */
+        pmx_proxy *np =
+            pmx_profile_duplicate_proxy(pmx_engine_profile(app->engine),
+                                        duplicate_id);
+        if (np != NULL) {
+            app->sel_proxy = np->id;
+            gui_app_status(app, "Proxy duplicated.");
+        }
+        return; /* `p` may be dangling either way — stop drawing this frame */
     }
 
     /* Latest result. */

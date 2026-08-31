@@ -11,7 +11,7 @@ rules you write, per profile — behind a kill-switch designed to fail closed.
 [![status](https://img.shields.io/badge/status-pre--alpha-orange)](docs/ROADMAP.md)
 [![audit](https://img.shields.io/badge/external%20audit-none-red)](SECURITY.md)
 [![redirection](https://img.shields.io/badge/redirection-unproven%20on%20the%20wire-red)](docs/SETUP-WINDIVERT.md)
-[![tests](https://img.shields.io/badge/CTest-14%2F14%20Debug%20%26%20Release-brightgreen)](tests)
+[![tests](https://img.shields.io/badge/CTest-16%2F16%20Debug%20%26%20Release-brightgreen)](tests)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 <br>
@@ -90,8 +90,13 @@ The honest ledger. "Real" means it has been *observed* working, not merely writt
 ## The interface
 
 Nine panels, light and dark themes, DPI-aware, custom chain-link iconography, and a
-native title bar tinted to match. All shots below are the current build on the
-built-in simulated backend, so everything here runs with **no driver installed**.
+native title bar tinted to match. The dark theme is glassy ink-and-cyan — gradient
+background, translucent cards, glows and pulse rings that track live engine state,
+sparklines fed by real per-second counters. The window remembers its size, position,
+theme and panel between runs; a system-tray icon offers Show / Start–Stop / Quit
+(with optional minimize-to-tray); and `Ctrl+S` / `Ctrl+1…9` / `Ctrl+P` / `Ctrl+Q`
+do what you'd hope. All shots below are the current build on the built-in simulated
+backend, so everything here runs with **no driver installed**.
 
 ### Dashboard
 
@@ -102,8 +107,11 @@ redirection is unproven.
 
 ### Connections
 
-Every connection as it happens: the owning application, where it was going, and the
-verdict your rules produced.
+Every connection as it happens: when, the owning application, where it was going,
+and the verdict your rules produced. Filter live by substring or verdict, then
+**Copy** or **Export CSV** exactly the rows you're looking at (RFC 4180-escaped, so
+a hostile process name can't smuggle columns). `--dump-events=<path>` writes the
+same CSV on exit for scripting.
 
 <img src="docs/screenshots/connections.png" width="880" alt="Live connections list with per-application Proxy, Direct and Block verdicts">
 
@@ -111,7 +119,10 @@ verdict your rules produced.
 
 The heart of it. Ordered, first-match-wins, drag the handle to reorder. Match by
 application, host pattern and port spec; act `Proxy`, `Direct` or `Block`. A `Proxy`
-rule targets either a single proxy or a whole chain.
+rule targets either a single proxy or a whole chain, and **Duplicate** clones any
+rule in place. Below the editor, **Test a connection** answers "what would happen to
+chrome.exe → 10.0.0.5:443?" using the exact resolver the engine runs — including
+telling you when a Proxy verdict would fail closed because its chain can't resolve.
 
 <img src="docs/screenshots/rules.png" width="880" alt="Proxification rules table: ordered rules matching apps, hosts and ports to Proxy, Block and Direct actions">
 
@@ -177,8 +188,10 @@ leaks direct. Hysteresis stops it flapping.
 
 ### Settings
 
-Profile management, the demo-traffic generator, checker defaults, backend selection
-and the vendor VPN client paths.
+Profile management, the demo-traffic generator, start-on-launch and
+minimize-to-tray, checker defaults, backend selection, the vendor VPN client paths,
+a keyboard-shortcut reference, and an **Open data folder** button for the profile,
+logs and exports.
 
 <img src="docs/screenshots/settings.png" width="880" alt="Settings panel: profile, demo traffic, checker defaults and backend selection">
 
@@ -275,11 +288,12 @@ cmake -S . -B build/werror -G Ninja -DPMX_WERROR=ON && cmake --build build/werro
 tools/test.ps1
 ```
 
-14 CTest suites, passing in **both Debug and Release**. They cover the protocol
+16 CTest suites, passing in **both Debug and Release**. They cover the protocol
 codecs byte by byte, a real SOCKS5 round trip over a socket, a genuine two-hop chain
 through two live proxy servers, the NAT table's fail-closed semantics, the lockdown
-state machine including engage-failure branches, profile sealing and migration, and
-config-injection resistance in the VPN parsers.
+state machine including engage-failure branches, profile sealing and migration,
+config-injection resistance in the VPN parsers, CSV escaping in the connections
+export, and the UI-state file's refusal to crash on garbage.
 
 ---
 
@@ -351,7 +365,7 @@ src/core/             Portable C engine: rules, chains, proxies, checker,
                       netpath, lockdown, relay, NAT, VPN, profile, sealing
 src/backend/          Swappable interception backends (stub / windows / macos)
 src/gui/              Dear ImGui front-end; one thin C++ GLFW/OpenGL shim
-tests/                14 CTest suites for the core
+tests/                16 CTest suites for the core
 docs/                 Architecture, build, roadmap, privacy, setup, releasing
 cmake/                Pinned dependency fetching + warning configuration
 tools/                build.ps1 / run.ps1 / test.ps1

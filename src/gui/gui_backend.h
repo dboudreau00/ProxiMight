@@ -25,6 +25,48 @@ bool guix_should_close(void);
 void guix_request_close(void);
 void guix_set_window_title(const char *title);
 
+/* Pump OS events WITHOUT starting an imgui frame. The hidden-in-tray loop
+ * needs this: tray messages must keep arriving while no frame is built. */
+void guix_poll_events(void);
+
+/* ---- window state (persistence + tray) --------------------------------- */
+bool guix_window_visible(void);
+bool guix_window_minimized(void);
+void guix_window_hide(void);
+/* Show + de-minimize + focus — the "restore from tray" gesture. */
+void guix_window_show(void);
+/* Live geometry in screen coordinates. Any out-pointer may be NULL. */
+void guix_window_get_geometry(int *x, int *y, int *w, int *h, bool *maximized);
+/* Apply a saved geometry. The position is used only when `has_pos` AND the
+ * point still lands on a connected monitor's work area — a window last seen on
+ * an unplugged display must not restore off-screen. */
+void guix_window_apply_geometry(int x, int y, int w, int h, bool has_pos,
+                                bool maximized);
+
+/* ---- system tray (Windows; no-ops elsewhere) ---------------------------- */
+typedef enum guix_tray_event {
+    GUIX_TRAY_NONE = 0,
+    GUIX_TRAY_SHOW,          /* left click / "Show ProxiMight"          */
+    GUIX_TRAY_TOGGLE_ENGINE, /* "Start proxifying" / "Stop proxifying"  */
+    GUIX_TRAY_QUIT
+} guix_tray_event;
+
+/* Install the tray icon (chain-link mark). Returns false where unsupported. */
+bool guix_tray_init(void);
+/* Whether a tray icon is present RIGHT NOW. Distinct from guix_tray_init()'s
+ * return value, which is only true of start-up: an Explorer restart can take
+ * the icon away for good. Check this before hiding the window to the tray, or
+ * the window can vanish with nothing left to bring it back. */
+bool guix_tray_available(void);
+/* Keep the tooltip + context-menu wording in step with the engine. */
+void guix_tray_set_state(bool engine_running);
+/* Drain one queued tray event per call; GUIX_TRAY_NONE when empty. */
+int guix_tray_poll(void);
+void guix_tray_shutdown(void);
+
+/* Open a folder in the OS file manager (Explorer / Finder / xdg-open). */
+void guix_open_folder(const char *dir);
+
 /* ---- window icon ------------------------------------------------------- */
 /* One square RGBA image: `size` x `size`, 4 bytes per pixel, NOT premultiplied,
  * rows top-to-bottom. See gui_icon_chain_rgba() for the producer. */
@@ -106,6 +148,23 @@ void guix_pop_clip(void);
 /* The interlocked chain-link brand mark, centered on (cx, cy). */
 void guix_draw_chain_mark(float cx, float cy, float scale, unsigned col_a,
                           unsigned col_b, float thickness);
+
+/* Sparkline: polyline of `count` values auto-scaled into (x,y,w,h), with a
+ * translucent area fill underneath and a dot on the newest point. `col_fill`'s
+ * alpha is used as-is (pass ~0x1A alpha for the MP-style 10% wash). */
+void guix_draw_sparkline(float x, float y, float w, float h,
+                         const float *values, int count, unsigned col_line,
+                         unsigned col_fill);
+
+/* Soft outer glow around a rounded rect: layered translucent strokes fading
+ * over `spread` px. Draw BEFORE the solid fill; `col`'s alpha is the peak. */
+void guix_draw_glow_rect(float x0, float y0, float x1, float y1, unsigned col,
+                         float rounding, float spread);
+
+/* Exponentially smooth a per-widget float toward `target` (frame-rate
+ * independent; state lives in the current window's imgui storage under `id`).
+ * Powers hover/active transitions: call every frame, use the return value. */
+float guix_anim_toward(const char *id, float target, float speed);
 
 /* ---- color helpers ----------------------------------------------------- */
 static inline unsigned guix_rgba(int r, int g, int b, int a) {

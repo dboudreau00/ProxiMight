@@ -24,6 +24,8 @@ set(PMX_CORE_SOURCES
     pmx_relay.c
     pmx_nat.c
     pmx_engine.c
+    pmx_export.c
+    pmx_uistate.c
 )
 
 # Redirection / firewall backends. The stub is always built and is the default;

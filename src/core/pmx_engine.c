@@ -578,7 +578,13 @@ pmx_status pmx_engine_start(pmx_engine *e) {
                                ? e->profile.settings.demo_interval_ms
                                : 1500;
     /* Tie "what if we can't proxy yet" to the user's leak stance: anything but
-     * an explicit fail-open means block rather than leak direct. */
+     * an explicit fail-open means block rather than leak direct.
+     *
+     * NOTE this is LATCHED here — no path re-pushes it while running, so
+     * editing the lockdown mode mid-run does not change what the backend
+     * enforces until the next Start. status.cannot_proxy_blocks records what
+     * was actually handed over so the UI can report the truth rather than the
+     * live profile value (see pmx_engine.h). */
     cfg.block_when_cannot_proxy =
         (e->profile.lockdown.mode != PMX_LOCKDOWN_FAIL_OPEN);
 
@@ -594,6 +600,7 @@ pmx_status pmx_engine_start(pmx_engine *e) {
     pmx_lockdown_arm(e->lockdown);
 
     e->running = true;
+    e->status.cannot_proxy_blocks = cfg.block_when_cannot_proxy;
     e->status.running = true;
     e->status.backend_active = true;
     e->status.backend_real = e->backend->caps.real;
@@ -717,6 +724,19 @@ void pmx_engine_get_status(pmx_engine *e, pmx_engine_status *out) {
     pmx_mutex_lock(e->inbox_mutex);
     e->status.flows_dropped = e->inbox_dropped;
     pmx_mutex_unlock(e->inbox_mutex);
+
+    /* What the CURRENT lockdown mode would latch on the next Start. */
+    bool would_block = (e->profile.lockdown.mode != PMX_LOCKDOWN_FAIL_OPEN);
+    if (!e->running) {
+        /* Stopped: nothing is latched, so the live setting is the truth. */
+        e->status.cannot_proxy_blocks = would_block;
+        e->status.lockdown_change_pending = false;
+    } else {
+        /* Running: cannot_proxy_blocks holds what was handed to the backend at
+         * Start. Leave it alone and just flag the disagreement. */
+        e->status.lockdown_change_pending =
+            (e->status.cannot_proxy_blocks != would_block);
+    }
     *out = e->status;
 }
 

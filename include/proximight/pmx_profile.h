@@ -26,6 +26,7 @@ typedef struct pmx_profile_settings {
     bool dns_through_proxy; /* resolve target names at the proxy, not locally */
     bool demo_traffic;      /* stub backend: generate synthetic flows          */
     int demo_interval_ms;
+    bool autostart;         /* start the engine as soon as the app launches    */
     pmx_check_opts check;   /* checker defaults for this profile               */
 
     /* Optional overrides for the vendor VPN clients. Empty = auto-detect from
@@ -96,6 +97,16 @@ pmx_status pmx_profile_remove_vpn(pmx_profile *pf, pmx_id id);
 /* Import a .ovpn/.conf from disk and append it. Returns the new entry. */
 pmx_status pmx_profile_import_vpn(pmx_profile *pf, const char *path,
                                   pmx_vpn **out);
+
+/* --- duplication -------------------------------------------------------- */
+/* Deep-copy an existing object under a fresh id, labelled "<label> (copy)"
+ * (truncated if need be). The proxy/chain copy is appended; the rule copy is
+ * inserted DIRECTLY AFTER the original, where first-match-wins makes it a
+ * behavioural no-op until edited. Returns the new object, or NULL when `id`
+ * doesn't resolve / allocation fails. */
+pmx_proxy *pmx_profile_duplicate_proxy(pmx_profile *pf, pmx_id id);
+pmx_rule *pmx_profile_duplicate_rule(pmx_profile *pf, pmx_id id);
+pmx_chain *pmx_profile_duplicate_chain(pmx_profile *pf, pmx_id id);
 
 /* Human label for a rule target (proxy/chain), e.g. for the rules table.
  * Writes "—" for PMX_TARGET_NONE and "(missing)" for a dangling id. */

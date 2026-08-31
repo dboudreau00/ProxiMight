@@ -39,6 +39,19 @@ void panel_settings(gui_app *app) {
                 gui_app_status(app, "Reload failed (no saved profile?).");
             }
         }
+        igSameLine(0, 8 * s);
+        if (gui_secondary_button("Open data folder", GUI_ICON_GLOBE)) {
+            /* The folder holding the profile, ui.json, exports and logs. */
+            char dir[PMX_MAX_PATH];
+            pmx_strlcpy(dir, app->profile_path, sizeof(dir));
+            char *bs = strrchr(dir, '\\');
+            char *fs = strrchr(dir, '/');
+            char *cut = (fs != NULL && (bs == NULL || fs > bs)) ? fs : bs;
+            if (cut != NULL) {
+                *cut = '\0';
+                guix_open_folder(dir);
+            }
+        }
         gui_card_end();
     }
     gui_vspace(12 * s);
@@ -57,10 +70,33 @@ void panel_settings(gui_app *app) {
         igTextUnformatted("Resolve DNS through the proxy", NULL);
         igSameLine(0, 10 * s);
         gui_toggle("##dnsthrough", &pf->settings.dns_through_proxy);
+        gui_vspace(4 * s);
+        igTextUnformatted("Start proxifying when the app launches", NULL);
+        igSameLine(0, 10 * s);
+        gui_toggle("##autostart", &pf->settings.autostart);
+        gui_vspace(4 * s);
+        igTextUnformatted("Minimize to the tray instead of the taskbar", NULL);
+        igSameLine(0, 10 * s);
+        gui_toggle("##traymin", &app->minimize_to_tray);
         if (es.running) {
             gui_vspace(6 * s);
             igTextDisabled("Demo-traffic changes apply the next time you Start.");
         }
+        gui_card_end();
+    }
+    gui_vspace(12 * s);
+
+    /* Keyboard shortcuts. */
+    if (gui_card_begin("##setkeys", 0)) {
+        gui_section_header(GUI_ICON_LIST, "Keyboard shortcuts", NULL);
+        gui_vspace(6 * s);
+        igPushStyleColor_Vec4(ImGuiCol_Text,
+                              v4(t->text_dim[0], t->text_dim[1], t->text_dim[2], 1));
+        igTextUnformatted("Ctrl+S — save the profile", NULL);
+        igTextUnformatted("Ctrl+1 … Ctrl+9 — jump to a section", NULL);
+        igTextUnformatted("Ctrl+P — start / stop proxifying", NULL);
+        igTextUnformatted("Ctrl+Q — quit (the profile is saved on exit)", NULL);
+        igPopStyleColor(1);
         gui_card_end();
     }
     gui_vspace(12 * s);

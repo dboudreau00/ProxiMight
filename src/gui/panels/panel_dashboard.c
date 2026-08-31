@@ -47,16 +47,20 @@ void panel_dashboard(gui_app *app) {
     char b[32];
 
     u64s(b, sizeof(b), es.flows_total);
-    gui_stat_tile(GUI_ICON_ROUTE, "Total flows", b, t->accent, tilew);
+    gui_stat_tile_spark(GUI_ICON_ROUTE, "TOTAL FLOWS", b, t->accent, tilew,
+                        app->hist_total, app->hist_len);
     igSameLine(0, gap);
     u64s(b, sizeof(b), es.flows_proxied);
-    gui_stat_tile(GUI_ICON_LINK, "Proxied", b, t->accent, tilew);
+    gui_stat_tile_spark(GUI_ICON_LINK, "PROXIED", b, t->accent, tilew,
+                        app->hist_proxied, app->hist_len);
     igSameLine(0, gap);
     u64s(b, sizeof(b), es.flows_direct);
-    gui_stat_tile(GUI_ICON_GLOBE, "Direct", b, t->ok, tilew);
+    gui_stat_tile_spark(GUI_ICON_GLOBE, "DIRECT", b, t->ok, tilew,
+                        app->hist_direct, app->hist_len);
     igSameLine(0, gap);
     u64s(b, sizeof(b), es.flows_blocked);
-    gui_stat_tile(GUI_ICON_SHIELD, "Blocked", b, t->danger, tilew);
+    gui_stat_tile_spark(GUI_ICON_SHIELD, "BLOCKED", b, t->danger, tilew,
+                        app->hist_blocked, app->hist_len);
 
     gui_vspace(14.0f * s);
 
@@ -96,8 +100,8 @@ void panel_dashboard(gui_app *app) {
         if (gui_card_begin("##overview", 0)) {
             gui_section_header(GUI_ICON_GLOBE, "Overview", NULL);
             gui_vspace(6.0f * s);
-            gui_status_pill(es.running ? "Engine running" : "Engine idle",
-                            es.running ? t->ok : t->text_faint);
+            gui_status_pill_live(es.running ? "Engine running" : "Engine idle",
+                                 es.running ? t->ok : t->text_faint, es.running);
             gui_vspace(6.0f * s);
 
             igTextUnformatted("Backend", NULL);
