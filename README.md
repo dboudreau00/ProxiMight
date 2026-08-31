@@ -8,7 +8,7 @@ rules you write, per profile — behind a kill-switch designed to fail closed.
 
 *C11 core. Dear ImGui front-end. Chain-link by design.*
 
-[![status](https://img.shields.io/badge/status-pre--alpha-orange)](docs/ROADMAP.md)
+[![version](https://img.shields.io/badge/version-2.0.0-blue)](CHANGELOG.md)
 [![audit](https://img.shields.io/badge/external%20audit-none-red)](SECURITY.md)
 [![redirection](https://img.shields.io/badge/redirection-unproven%20on%20the%20wire-red)](docs/SETUP-WINDIVERT.md)
 [![tests](https://img.shields.io/badge/CTest-16%2F16%20Debug%20%26%20Release-brightgreen)](tests)
@@ -32,7 +32,8 @@ rules you write, per profile — behind a kill-switch designed to fail closed.
 > going through it**. `caps.real` is `false`, the UI says so on every screen, and a
 > `Proxy` verdict deliberately **fails closed** rather than leaking out unproxied.
 >
-> It is unaudited pre-alpha. If a traffic leak would harm you, **wait**.
+> The version number is a release label, not a capability claim. It is unaudited.
+> If a traffic leak would harm you, **wait**.
 
 ---
 
@@ -40,7 +41,7 @@ rules you write, per profile — behind a kill-switch designed to fail closed.
 
 - [What it is](#what-it-is) · [What's real, precisely](#whats-real-precisely)
 - [The interface](#the-interface) — [Dashboard](#dashboard) · [Connections](#connections) · [Rules](#rules) · [Proxies](#proxy-servers) · [Chains](#proxy-chains) · [Checker](#proxy-checker--network-path) · [VPN](#vpn-tunnels) · [Lockdown](#lockdown--the-kill-switch) · [Settings](#settings)
-- [How it works](#how-it-works) · [Build](#build) · [Real traffic](#seeing-real-traffic)
+- [Living in it](#living-in-it) · [How it works](#how-it-works) · [Build](#build) · [Real traffic](#seeing-real-traffic)
 - [Security posture](#security-posture) · [Layout](#layout) · [Roadmap](#roadmap) · [License](#license)
 
 ---
@@ -89,42 +90,77 @@ The honest ledger. "Real" means it has been *observed* working, not merely writt
 
 ## The interface
 
-Nine panels, light and dark themes, DPI-aware, custom chain-link iconography, and a
-native title bar tinted to match. The dark theme is glassy ink-and-cyan — gradient
-background, translucent cards, glows and pulse rings that track live engine state,
-sparklines fed by real per-second counters. The window remembers its size, position,
-theme and panel between runs; a system-tray icon offers Show / Start–Stop / Quit
-(with optional minimize-to-tray); and `Ctrl+S` / `Ctrl+1…9` / `Ctrl+P` / `Ctrl+Q`
-do what you'd hope. All shots below are the current build on the built-in simulated
-backend, so everything here runs with **no driver installed**.
+Nine panels, light and dark, DPI-aware, custom chain-link iconography, and a native
+title bar tinted to match. Every shot below is the current build on the built-in
+**simulated backend**, so all of it runs with **no driver installed**.
 
 ### Dashboard
 
-Live counters, engine state, and the honesty banner that never goes away while
+Live counters with per-second sparklines fed by the engine's own flow tallies,
+engine state, recent activity — and the honesty banner that never goes away while
 redirection is unproven.
 
-<img src="docs/screenshots/dashboard.png" width="880" alt="ProxiMight dashboard: flow counters, engine overview, recent activity, and the simulated-backend warning">
+<img src="docs/screenshots/dashboard.png" width="880" alt="ProxiMight dashboard: flow counters with sparklines, engine overview, recent activity, and the simulated-backend warning">
+
+<details>
+<summary><b>Light theme</b></summary>
+
+<img src="docs/screenshots/dashboard-light.png" width="880" alt="The same dashboard in the light theme">
+
+</details>
 
 ### Connections
 
 Every connection as it happens: when, the owning application, where it was going,
 and the verdict your rules produced. Filter live by substring or verdict, then
-**Copy** or **Export CSV** exactly the rows you're looking at (RFC 4180-escaped, so
-a hostile process name can't smuggle columns). `--dump-events=<path>` writes the
-same CSV on exit for scripting.
+**Copy** or **Export CSV** exactly the rows you are looking at.
 
-<img src="docs/screenshots/connections.png" width="880" alt="Live connections list with per-application Proxy, Direct and Block verdicts">
+<img src="docs/screenshots/connections.png" width="880" alt="Live connections table with time, app, target, colored verdict pills, route and deciding rule">
+
+<details>
+<summary><b>Light theme</b></summary>
+
+<img src="docs/screenshots/connections-light.png" width="880" alt="The same connections view in the light theme">
+
+</details>
+
+> Exports are RFC 4180-escaped **and** formula-guarded: a field starting `=`, `+`,
+> `-` or `@` gets an apostrophe, because an application can legally be named
+> `=WEBSERVICE(…).exe` and a spreadsheet would otherwise evaluate it.
+> `--dump-events=<path>` writes the same CSV on exit for scripting.
 
 ### Rules
 
 The heart of it. Ordered, first-match-wins, drag the handle to reorder. Match by
 application, host pattern and port spec; act `Proxy`, `Direct` or `Block`. A `Proxy`
-rule targets either a single proxy or a whole chain, and **Duplicate** clones any
-rule in place. Below the editor, **Test a connection** answers "what would happen to
-chrome.exe → 10.0.0.5:443?" using the exact resolver the engine runs — including
-telling you when a Proxy verdict would fail closed because its chain can't resolve.
+rule targets either a single proxy or a whole chain, and **Duplicate** clones one in
+place — inserted directly after the original, where first-match-wins keeps it inert
+until you edit it, so duplicating never silently re-routes anything.
 
 <img src="docs/screenshots/rules.png" width="880" alt="Proxification rules table: ordered rules matching apps, hosts and ports to Proxy, Block and Direct actions">
+
+<details>
+<summary><b>Light theme</b></summary>
+
+<img src="docs/screenshots/rules-light.png" width="880" alt="The same rules table in the light theme">
+
+</details>
+
+**Test a connection** answers *"what would actually happen to `chrome.exe` →
+`142.250.74.36:443`?"* using the very resolver the engine runs — and it tells you
+which way an unresolvable chain would fail, based on the policy the engine has
+**actually latched**, not the one sitting in the profile:
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/tester-failclosed.png" alt="The rule tester under fail-closed lockdown, reporting that the connection would be blocked"></td>
+<td width="50%"><img src="docs/screenshots/tester-failopen.png" alt="The rule tester under fail-open lockdown, warning in red that the connection would go out direct and unproxied"></td>
+</tr>
+<tr>
+<td align="center"><sub>Lockdown <b>fail closed</b> — the flow is blocked.</sub></td>
+<td align="center"><sub>Lockdown <b>fail open</b> — it leaks out <b>direct</b>, and says so.</sub></td>
+</tr>
+</table>
 
 > **Host-*name* patterns cannot match on the WinDivert backend.** The OS hands it a
 > numeric address — the application already resolved the name — so `*.example.com`
@@ -167,7 +203,7 @@ Import an OpenVPN `.ovpn` or WireGuard `.conf` as the overarching tunnel your pr
 rules ride inside. ProxiMight parses endpoints, DNS, MTU and routing to allowlist
 the tunnel in lockdown, and can start and stop the **vendor client** for you.
 
-<img src="docs/screenshots/vpn.png" width="880" alt="VPN tunnels panel showing an imported configuration with endpoints and secrets policy">
+<img src="docs/screenshots/vpn.png" width="880" alt="VPN tunnels panel showing an imported WireGuard configuration, detected clients and the exact bring-up command">
 
 > **Key material is never copied.** The parser records only *that* a `PrivateKey`,
 > `PresharedKey` or inline `<key>` block is present, plus the path to your original
@@ -185,15 +221,39 @@ leaks direct. Hysteresis stops it flapping.
 > 🔴 **Enforcement is still the stub firewall** — it logs exactly what it *would*
 > block and the panel states this plainly. Real blocking needs WFP plus
 > Administrator on Windows, or `pf` plus root on macOS.
+>
+> The leak policy is **latched when you press Start**. Change the mode while the
+> engine runs and the panel tells you it is not in force yet, rather than implying
+> protection you do not have.
 
 ### Settings
 
-Profile management, the demo-traffic generator, start-on-launch and
-minimize-to-tray, checker defaults, backend selection, the vendor VPN client paths,
-a keyboard-shortcut reference, and an **Open data folder** button for the profile,
-logs and exports.
+Profile management, demo traffic, start-on-launch, minimize-to-tray, checker
+defaults, backend selection, vendor VPN client paths, a shortcut reference, and an
+**Open data folder** button.
 
-<img src="docs/screenshots/settings.png" width="880" alt="Settings panel: profile, demo traffic, checker defaults and backend selection">
+<img src="docs/screenshots/settings.png" width="880" alt="Settings panel: profile, general options including autostart and tray, and keyboard shortcuts">
+
+---
+
+## Living in it
+
+Small things, because a tool you leave running all day should not fight you.
+
+- **System tray** — Show / Start–Stop / Quit, a tooltip that mirrors the engine, and
+  an optional *minimize to tray*. Hidden, it keeps pumping the engine but stops
+  drawing. The icon survives an Explorer restart, even elevated.
+- **It remembers itself** — theme, panel, window size and position, auto-scroll and
+  the tray preference persist in a plain `ui.json` beside the profile. A position on
+  a monitor you have since unplugged is discarded rather than restoring off-screen.
+- **Keyboard** — `Ctrl+S` save · `Ctrl+1`…`Ctrl+9` sections · `Ctrl+P` start/stop ·
+  `Ctrl+Q` quit.
+- **The title bar tells the truth** — it reads *"ProxiMight — proxifying"* only while
+  the engine is actually running.
+
+`ui.json` is deliberately **not** part of the profile: the profile is portable,
+sealed policy, this is machine-local convenience. Keeping them apart means your
+window survives a profile swap, and still loads when the profile cannot be read.
 
 ---
 
@@ -292,8 +352,9 @@ tools/test.ps1
 codecs byte by byte, a real SOCKS5 round trip over a socket, a genuine two-hop chain
 through two live proxy servers, the NAT table's fail-closed semantics, the lockdown
 state machine including engage-failure branches, profile sealing and migration,
-config-injection resistance in the VPN parsers, CSV escaping in the connections
-export, and the UI-state file's refusal to crash on garbage.
+config-injection resistance in the VPN parsers, CSV escaping and formula-injection
+guarding in the connections export, and the UI-state file's refusal to crash on
+anything a hand-edit can produce.
 
 ---
 
@@ -346,6 +407,12 @@ silently stopped engaging after a mode change; config injection through unrecogn
 NAT table that dropped a live flow's mapping; UDP allowed out while the log claimed
 it was proxied; and several places the UI claimed protection it was not providing.
 
+The v2.0.0 pass was reviewed the same way, and the most valuable finding was about
+this README's own subject matter: a new rule tester that promised *fail-closed*
+protection by reading the lockdown mode out of the profile, while the engine latches
+that policy at Start and could still be leaking. The UI now reports the policy in
+force, and flags when your edit needs a restart to take effect.
+
 **None of that is an external audit.** No independent reviewer has looked at this.
 
 Known weaknesses are documented rather than hidden — host-name rules being
@@ -362,7 +429,8 @@ cannot settle. All of them, with reasoning, are in
 ```
 include/proximight/   Public C headers — the module contracts
 src/core/             Portable C engine: rules, chains, proxies, checker,
-                      netpath, lockdown, relay, NAT, VPN, profile, sealing
+                      netpath, lockdown, relay, NAT, VPN, profile, sealing,
+                      UI-state and CSV export
 src/backend/          Swappable interception backends (stub / windows / macos)
 src/gui/              Dear ImGui front-end; one thin C++ GLFW/OpenGL shim
 tests/                16 CTest suites for the core
