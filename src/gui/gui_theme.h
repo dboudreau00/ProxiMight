@@ -14,6 +14,7 @@ typedef struct gui_theme {
 
     float bg[4];        /* app background (also the GL clear color)   */
     float bg_top[4];    /* top of the subtle vertical bg gradient     */
+    float bg_mid[4];    /* the gradient's middle stop (42% down)      */
     float surface[4];   /* OPAQUE surface: popups, sidebar base       */
     float glass[4];     /* translucent card wash over the gradient    */
     float surface2[4];  /* elevated surface, hovered rows (may be
@@ -22,6 +23,7 @@ typedef struct gui_theme {
     float text[4];
     float text_dim[4];
     float text_faint[4];
+    float text_mute[4]; /* dimmest tier: pids, byte counts, log times  */
 
     float accent[4];      /* primary chain-steel accent               */
     float accent_dim[4];  /* pressed/secondary accent                 */

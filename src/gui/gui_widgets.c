@@ -283,6 +283,49 @@ void gui_status_pill(const char *label, const float color[4]) {
     gui_status_pill_live(label, color, false);
 }
 
+void gui_fixed_pill(float x, float y, float w, float h, const char *label,
+                    const float color[4], bool live) {
+    const gui_theme *t = g_theme;
+    const float s = guix_dpi_scale();
+    const bool dark = (t == NULL) || t->dark;
+    const float dot = 5.5f * s;
+    const float px = 7.0f * s;
+
+    guix_draw_rect_filled(x, y, x + w, y + h,
+                          gui_theme_u32a(color, dark ? 0.08f : 0.07f),
+                          6.0f * s);
+    guix_draw_rect(x, y, x + w, y + h, gui_theme_u32a(color, 0.25f), 6.0f * s,
+                   1.0f);
+
+    const float dcx = x + px + dot * 0.5f, dcy = y + h * 0.5f;
+    if (live) {
+        float phase = (float)fmod(guix_time(), 2.0) / 2.0f;
+        float eased = 1.0f - (1.0f - phase) * (1.0f - phase);
+        float ring_a = 0.55f * (1.0f - eased);
+        if (ring_a > 0.01f) {
+            guix_draw_circle(dcx, dcy, dot * 0.5f * (1.0f + 1.6f * eased),
+                             gui_theme_u32a(color, ring_a), 1.5f * s, 20);
+        }
+    }
+    guix_draw_circle_filled(dcx, dcy, dot * 0.5f, gui_theme_u32(color), 12);
+
+    float tc[4];
+    if (t != NULL) {
+        gui_theme_mix(color, t->text, dark ? 0.30f : 0.50f, tc);
+    } else {
+        tc[0] = tc[1] = tc[2] = tc[3] = 1.0f;
+    }
+    const float tx = x + px + dot + 5.0f * s;
+    float th = 0;
+    guix_calc_text_px(label, 10.5f, false, NULL, &th);
+    /* Clip rather than wrap: these sit in a fixed half-width slot. */
+    guix_push_clip(x, y, x + w - 4.0f * s, y + h, true);
+    guix_draw_text_px(tx, y + (h - th) * 0.5f,
+                      guix_rgbaf(tc[0], tc[1], tc[2], 1.0f), label, 10.5f,
+                      false);
+    guix_pop_clip();
+}
+
 void gui_section_header(gui_icon_id icon, const char *title,
                         const char *subtitle) {
     const gui_theme *t = g_theme;
@@ -349,6 +392,236 @@ void gui_stat_tile_spark(gui_icon_id icon, const char *label, const char *value,
 void gui_stat_tile(gui_icon_id icon, const char *label, const char *value,
                    const float accent[4], float width) {
     gui_stat_tile_spark(icon, label, value, accent, width, NULL, 0);
+}
+
+/* ---- reference-design stat card ---------------------------------------- */
+
+void gui_stat_card(const char *label, const char *value, const char *delta,
+                   bool delta_up, const char *caption, const float accent[4],
+                   float width, const float *spark, int spark_n, bool primary) {
+    const gui_theme *t = g_theme;
+    if (t == NULL) {
+        return;
+    }
+    const float s = guix_dpi_scale();
+    const float h = 108.0f * s;
+    const float r = 12.0f * s;
+    const float pad = 14.0f * s;
+
+    float x0 = 0, y0 = 0;
+    guix_cursor_screen(&x0, &y0);
+    const float x1 = x0 + width, y1 = y0 + h;
+
+    /* Face + border. The primary tile carries the accent border and a soft
+     * bloom bleeding out of its top-left corner. */
+    if (primary && t->dark) {
+        guix_draw_glow_rect(x0 + 8 * s, y0 + 6 * s, x0 + width * 0.55f,
+                            y0 + h * 0.55f, gui_theme_u32a(accent, 0.10f),
+                            r, 26.0f * s);
+    }
+    unsigned face = t->dark ? gui_theme_u32a(t->glass, t->dark ? 0.030f : 1.0f)
+                            : gui_theme_u32(t->surface);
+    guix_draw_rect_filled(x0, y0, x1, y1, face, r);
+    guix_draw_rect(x0, y0, x1, y1,
+                   primary ? gui_theme_u32a(accent, 0.25f)
+                           : gui_theme_u32(t->border),
+                   r, 1.0f);
+    if (t->dark) {
+        guix_draw_line(x0 + r * 0.7f, y0 + 1.0f, x1 - r * 0.7f, y0 + 1.0f,
+                       guix_rgbaf(1, 1, 1, 0.06f), 1.0f);
+    }
+
+    /* Uppercase tracked label. */
+    guix_draw_text_tracked(x0 + pad, y0 + pad, gui_theme_u32(t->text_dim), label,
+                           10.5f, 1.3f);
+
+    /* Delta chip, right-aligned on the label's row. */
+    if (delta != NULL && delta[0] != '\0') {
+        float dw = 0, dh = 0;
+        guix_calc_text_px(delta, 10.5f, false, &dw, &dh);
+        const float arrow = 9.0f * s;
+        const float cw = dw + arrow + 12.0f * s;
+        const float ch = dh + 7.0f * s;
+        const float cx0 = x1 - pad - cw, cy0 = y0 + pad - 3.0f * s;
+        guix_draw_rect_filled(cx0, cy0, cx0 + cw, cy0 + ch,
+                              guix_rgbaf(0, 0, 0, t->dark ? 0.25f : 0.05f),
+                              6.0f * s);
+        guix_draw_rect(cx0, cy0, cx0 + cw, cy0 + ch, gui_theme_u32(t->border),
+                       6.0f * s, 1.0f);
+        /* A small diagonal arrow: up-right for a rise, down-right for a fall. */
+        const float ax = cx0 + 5.0f * s, ay = cy0 + ch * 0.5f;
+        const unsigned ac = gui_theme_u32(accent);
+        const float a2 = arrow * 0.5f;
+        if (delta_up) {
+            guix_draw_line(ax, ay + a2, ax + arrow, ay - a2, ac, 1.4f * s);
+            guix_draw_line(ax + arrow, ay - a2, ax + arrow * 0.45f, ay - a2, ac,
+                           1.4f * s);
+            guix_draw_line(ax + arrow, ay - a2, ax + arrow, ay + a2 * 0.1f, ac,
+                           1.4f * s);
+        } else {
+            guix_draw_line(ax, ay - a2, ax + arrow, ay + a2, ac, 1.4f * s);
+            guix_draw_line(ax + arrow, ay + a2, ax + arrow * 0.45f, ay + a2, ac,
+                           1.4f * s);
+            guix_draw_line(ax + arrow, ay + a2, ax + arrow, ay - a2 * 0.1f, ac,
+                           1.4f * s);
+        }
+        guix_draw_text_px(ax + arrow + 5.0f * s, cy0 + 3.5f * s, ac, delta,
+                          10.5f, false);
+    }
+
+    /* The number. */
+    guix_draw_text_px(x0 + pad, y0 + pad + 16.0f * s, gui_theme_u32(t->text),
+                      value, primary ? 30.0f : 23.0f, false);
+
+    /* Caption bottom-left, sparkline bottom-right. */
+    if (caption != NULL && caption[0] != '\0') {
+        guix_draw_text_px(x0 + pad, y1 - pad - 11.0f * s,
+                          gui_theme_u32(t->text_faint), caption, 11.0f, false);
+    }
+    if (spark != NULL && spark_n >= 2) {
+        const float sw = width * 0.40f;
+        const float sh = (primary ? 32.0f : 28.0f) * s;
+        guix_draw_sparkline(x1 - pad - sw, y1 - pad - sh + 4.0f * s, sw, sh,
+                            spark, spark_n, gui_theme_u32(accent),
+                            gui_theme_u32a(accent, 0.10f));
+    }
+    igDummy(v2(width, h));
+}
+
+/* ---- nav count chip ----------------------------------------------------- */
+
+float gui_count_badge_width(const char *text) {
+    const float s = guix_dpi_scale();
+    float w = 0;
+    guix_calc_text_px(text, 10.5f, false, &w, NULL);
+    return w + 11.0f * s;
+}
+
+void gui_count_badge(const char *text, const float color[4], bool active,
+                     float x, float y_center) {
+    const gui_theme *t = g_theme;
+    if (t == NULL || text == NULL || text[0] == '\0') {
+        return;
+    }
+    const float s = guix_dpi_scale();
+    float tw = 0, th = 0;
+    guix_calc_text_px(text, 10.5f, false, &tw, &th);
+    const float w = tw + 11.0f * s;
+    const float h = th + 3.0f * s;
+    const float y0 = y_center - h * 0.5f;
+    guix_draw_rect_filled(x, y0, x + w, y0 + h,
+                          active ? gui_theme_u32a(color, 0.15f)
+                                 : gui_theme_u32a(t->surface2, 0.06f),
+                          5.0f * s);
+    guix_draw_text_px(x + 5.5f * s, y0 + 1.5f * s,
+                      active ? gui_theme_u32(color)
+                             : gui_theme_u32(t->text_faint),
+                      text, 10.5f, false);
+}
+
+/* ---- verdict chip ------------------------------------------------------- */
+
+void gui_verdict_chip(const char *label, const float color[4], bool glow) {
+    const gui_theme *t = g_theme;
+    const float s = guix_dpi_scale();
+    const float dot = 5.0f * s, gap = 5.5f * s;
+    const float px = 7.0f * s, py = 3.0f * s;
+    float tw = 0, th = 0;
+    guix_calc_text_px(label, 11.0f, false, &tw, &th);
+    const float w = px * 2 + dot + gap + tw;
+    const float h = th + py * 2;
+    float x0 = 0, y0 = 0;
+    guix_cursor_screen(&x0, &y0);
+
+    const bool dark = (t == NULL) || t->dark;
+    if (glow && dark) {
+        guix_draw_glow_rect(x0, y0, x0 + w, y0 + h,
+                            gui_theme_u32a(color, 0.22f), 6.0f * s, 7.0f * s);
+    }
+    guix_draw_rect_filled(x0, y0, x0 + w, y0 + h,
+                          gui_theme_u32a(color, dark ? 0.10f : 0.10f),
+                          6.0f * s);
+    guix_draw_rect(x0, y0, x0 + w, y0 + h, gui_theme_u32a(color, 0.30f),
+                   6.0f * s, 1.0f);
+    guix_draw_circle_filled(x0 + px + dot * 0.5f, y0 + h * 0.5f, dot * 0.5f,
+                            gui_theme_u32(color), 12);
+    float tc[4];
+    if (t != NULL) {
+        gui_theme_mix(color, t->text, dark ? 0.30f : 0.50f, tc);
+    } else {
+        tc[0] = tc[1] = tc[2] = tc[3] = 1.0f;
+    }
+    guix_draw_text_px(x0 + px + dot + gap, y0 + py,
+                      guix_rgbaf(tc[0], tc[1], tc[2], 1.0f), label, 11.0f,
+                      false);
+    igDummy(v2(w, h));
+}
+
+/* ---- search field ------------------------------------------------------- */
+
+bool gui_search_input(const char *id, const char *hint, char *buf, size_t cap,
+                      float width) {
+    const gui_theme *t = g_theme;
+    const float s = guix_dpi_scale();
+    float x0 = 0, y0 = 0;
+    guix_cursor_screen(&x0, &y0);
+
+    /* Darker inset than a normal frame, plus room for the magnifier. */
+    if (t != NULL) {
+        igPushStyleColor_Vec4(ImGuiCol_FrameBg,
+                              v4(0, 0, 0, t->dark ? 0.30f : 0.04f));
+    }
+    igPushStyleVar_Vec2(ImGuiStyleVar_FramePadding,
+                        v2(26.0f * s, 6.0f * s));
+    igSetNextItemWidth(width);
+    bool changed = igInputTextWithHint(id, hint ? hint : "", buf, cap, 0, NULL,
+                                       NULL);
+    igPopStyleVar(1);
+    if (t != NULL) {
+        igPopStyleColor(1);
+    }
+
+    float iy0 = 0, iy1 = 0, ix0 = 0, ix1 = 0;
+    guix_item_min(&ix0, &iy0);
+    guix_item_max(&ix1, &iy1);
+    gui_icon(GUI_ICON_SEARCH, ix0 + 8.0f * s,
+             iy0 + ((iy1 - iy0) - 13.0f * s) * 0.5f, 13.0f * s,
+             t ? gui_theme_u32(t->text_faint) : 0xFFFFFFFFu);
+    (void)x0;
+    (void)y0;
+    return changed;
+}
+
+/* ---- log row ------------------------------------------------------------ */
+
+void gui_log_row(const char *time_txt, const char *source,
+                 const float src_color[4], const char *message) {
+    const gui_theme *t = g_theme;
+    if (t == NULL) {
+        return;
+    }
+    const float s = guix_dpi_scale();
+    float availw = 0;
+    guix_content_avail(&availw, NULL);
+    const float h = 19.0f * s;
+    float x0 = 0, y0 = 0;
+    guix_cursor_screen(&x0, &y0);
+
+    igInvisibleButton(message, v2(availw, h), 0);
+    if (igIsItemHovered(0)) {
+        guix_draw_rect_filled(x0, y0, x0 + availw, y0 + h,
+                              guix_rgbaf(1, 1, 1, 0.025f), 4.0f * s);
+    }
+    const float ty = y0 + 3.0f * s;
+    float cx = x0 + 12.0f * s;
+    guix_draw_text_px(cx, ty, gui_theme_u32(t->text_mute), time_txt, 11.0f,
+                      true);
+    cx += 60.0f * s;
+    guix_draw_text_px(cx, ty, gui_theme_u32(src_color), source, 11.0f, true);
+    cx += 62.0f * s;
+    guix_push_clip(cx, y0, x0 + availw - 8.0f * s, y0 + h, true);
+    guix_draw_text_px(cx, ty, gui_theme_u32(t->text_dim), message, 11.0f, true);
+    guix_pop_clip();
 }
 
 void gui_help_marker(const char *text) {

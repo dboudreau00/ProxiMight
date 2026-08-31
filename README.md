@@ -81,14 +81,19 @@ The honest ledger. "Real" means it has been *observed* working, not merely writt
 ## The interface
 
 Nine panels, light and dark, DPI-aware, custom chain-link iconography, and a native
-title bar tinted to match. Every shot below is the current build on the built-in
-**simulated backend**, so all of it runs with **no driver installed**.
+title bar tinted to match. The dark theme is an "ink and cyan" system — a
+three-stop background gradient, translucent glass cards with a 1px top highlight,
+`#22d3ee` accents with soft glows, live pulse rings, and a dense 10–13px type scale
+with real monospace columns for times, hosts and ports. Every shot below is the
+current build on the built-in **simulated backend**, so all of it runs with **no
+driver installed**.
 
 ### Dashboard
 
-Live counters with per-second sparklines fed by the engine's own flow tallies,
-engine state, recent activity — and the honesty banner that never goes away while
-redirection is unproven.
+Four stat cards with delta chips and per-second sparklines fed by the engine's own
+flow tallies, the live connections table, and a `tail -f`-style system log strip
+whose subsystem column comes from the engine's own `[tag]` prefixes — plus the
+honesty banner that never goes away while redirection is unproven.
 
 <img src="docs/screenshots/dashboard.png" width="880" alt="ProxiMight dashboard: flow counters with sparklines, engine overview, recent activity, and the simulated-backend warning">
 

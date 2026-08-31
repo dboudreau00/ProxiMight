@@ -6,14 +6,14 @@
 
 #define PMX_VERSION_MAJOR 2
 #define PMX_VERSION_MINOR 0
-#define PMX_VERSION_PATCH 0
+#define PMX_VERSION_PATCH 1
 /* The version number is a release label, NOT a capability claim. Per-app
  * traffic REDIRECTION has still never been observed on the wire
  * (caps.real == false), the UI says so on every screen, and a PROXY verdict
  * still fails closed. Do not let a bigger number quietly retire any of that:
  * the banner goes away when the WinDivert wire test in
  * docs/SETUP-WINDIVERT.md passes, not when the version bumps. */
-#define PMX_VERSION_STRING "2.0.0"
+#define PMX_VERSION_STRING "2.0.1"
 #define PMX_APP_NAME "ProxiMight"
 
 #include "proximight/pmx_types.h"

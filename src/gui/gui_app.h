@@ -28,7 +28,9 @@ typedef enum gui_nav {
 
 typedef struct gui_log_entry {
     int level;
-    char text[192];
+    char time[12];   /* "HH:MM:SS", captured when the line was emitted     */
+    char source[16]; /* the "[subsystem]" prefix, if the line carries one  */
+    char text[192];  /* the message, with that prefix stripped             */
 } gui_log_entry;
 
 typedef struct gui_app {
@@ -131,6 +133,10 @@ void gui_app_request_delete(gui_app *app, int kind, pmx_id id, const char *label
 
 /* Start an async MTR scan of `host` and switch to the checker panel. */
 void gui_app_start_path_scan(gui_app *app, const char *host);
+
+/* Local wall-clock "HH:MM:SS" for a connection event's MONOTONIC timestamp
+ * (pmx_conn_event.ts_ms has no epoch, so it is converted by age). */
+void gui_event_clock(uint64_t ts_ms, char *buf, size_t n);
 
 /* ---- panels (one per nav section) ------------------------------------- */
 void panel_dashboard(gui_app *app);

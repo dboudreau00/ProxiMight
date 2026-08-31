@@ -4,6 +4,48 @@ All notable changes to ProxiMight. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [SemVer](https://semver.org/), with `0.x` meaning the API can still move.
 
+## [2.0.1] — 2026-08-31
+
+The interface redesign finished against the original reference rather than an
+approximation of it.
+
+### Changed — the interface now matches the reference design
+
+The first pass took the reference's palette but rebuilt the layout by eye. This
+one ports the actual design:
+
+- **The brand mark is the real one** — two overlapping *horizontal* links with a
+  bar through the joint, sitting in a rounded accent badge with a soft glow,
+  over a letter-spaced version line. The window and tray icon rasterizer draws
+  the same geometry, so all three stay in step.
+- **A proper type scale.** imgui 1.92 sizes fonts dynamically, so the UI now
+  uses 10–16px deliberately instead of one 16px face, with a **real monospace**
+  (Consolas / SF Mono / DejaVu Sans Mono) for the columns that are meant to
+  align: times, hosts, ports and the log.
+- **Sidebar** — live count badges per section, a tighter 34px row, the 2px
+  accent capsule on the active item, and the two status pills sharing one row.
+- **Top bar** — the panel title over a live status line (flows, proxied,
+  profile) with a throughput chip beside the Save button.
+- **Stat cards** — uppercase tracked labels, a delta chip with a directional
+  arrow, a large tabular figure, a caption, and a bottom-right sparkline; the
+  first card carries the accent border and a corner bloom.
+- **Verdict chips** are bordered rounded-rects with a dot, and Proxy carries the
+  soft halo the reference gives it.
+- **The dashboard gained the live connections table and a system log strip**,
+  the latter parsing the engine's own `[subsystem]` prefixes into a coloured
+  column and stamping each line with a wall clock.
+
+### Fixed
+
+- Letter-spaced text was drawn one **byte** at a time, so any multi-byte
+  character (the design's `·`) rendered as two missing-glyph boxes. The
+  tracking routine is UTF-8 aware now.
+- The dashboard's newest-first table was being auto-scrolled to the bottom,
+  parking the view on the oldest rows.
+- The log strip's last line was clipped: its height reservation ignored the
+  `ItemSpacing` imgui inserts after every item — the same accounting mistake
+  that once clipped the sidebar's bottom pill.
+
 ## [0.3.0-alpha] — 2026-08-30
 
 A quality-of-life pass plus a visual redesign, verified the way this project

@@ -48,6 +48,11 @@ void gui_badge(const char *label, unsigned fill, unsigned text_col);
 void gui_status_pill(const char *label, const float color[4]);
 /* Same, with a soft expanding pulse ring on the dot while `live` is true. */
 void gui_status_pill_live(const char *label, const float color[4], bool live);
+/* A pill drawn at an EXACT rect rather than sized to its text, for rows that
+ * must divide a known width evenly. Text is clipped, not wrapped. Draws only —
+ * it does not advance the imgui cursor. */
+void gui_fixed_pill(float x, float y, float w, float h, const char *label,
+                    const float color[4], bool live);
 
 /* Icon + heading title + optional dim subtitle. */
 void gui_section_header(gui_icon_id icon, const char *title,
@@ -61,6 +66,34 @@ void gui_stat_tile(gui_icon_id icon, const char *label, const char *value,
 void gui_stat_tile_spark(gui_icon_id icon, const char *label, const char *value,
                          const float accent[4], float width, const float *spark,
                          int spark_n);
+
+/* The full stat tile from the reference design: an uppercase tracked label, a
+ * large tabular value, a delta chip in the top-right, a caption, and a
+ * sparkline along the bottom-right. `primary` gives it the accent border and a
+ * soft corner bloom (used for the first tile). `delta`/`caption` may be NULL. */
+void gui_stat_card(const char *label, const char *value, const char *delta,
+                   bool delta_up, const char *caption, const float accent[4],
+                   float width, const float *spark, int spark_n, bool primary);
+
+/* A small count chip for the sidebar nav (e.g. "14"). */
+void gui_count_badge(const char *text, const float color[4], bool active,
+                     float x, float y_center);
+float gui_count_badge_width(const char *text);
+
+/* A bordered verdict/status chip: rounded-md, tinted fill, 1px tinted border,
+ * a dot, then the label. `glow` adds a soft halo (the design gives one to
+ * Proxy). Advances the imgui cursor like a normal item. */
+void gui_verdict_chip(const char *label, const float color[4], bool glow);
+
+/* A search field: rounded, dark inset, magnifier glyph inside the left edge.
+ * `width` in logical px. Returns true while the text changed. */
+bool gui_search_input(const char *id, const char *hint, char *buf, size_t cap,
+                      float width);
+
+/* One row of the system-log strip: mono time, a fixed-width coloured source
+ * column, then the message. */
+void gui_log_row(const char *time_txt, const char *source,
+                 const float src_color[4], const char *message);
 
 /* "(?)" that shows `text` on hover. */
 void gui_help_marker(const char *text);

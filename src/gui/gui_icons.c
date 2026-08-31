@@ -157,6 +157,68 @@ void gui_icon(gui_icon_id id, float x, float y, float s, unsigned col) {
         guix_draw_circle(x + s * 0.74f, y + s * 0.28f, s * 0.10f, col, t, 14);
         L(x + s * 0.34f, y + s * 0.64f, x + s * 0.66f, y + s * 0.36f);
         break;
+
+    /* ---- reference-design nav + chrome glyphs -------------------------- */
+    case GUI_ICON_GRID: {
+        /* Four panes, the left column split unevenly like the source icon. */
+        const float a = s * 0.14f, b = s * 0.86f, m = s * 0.52f, n = s * 0.46f;
+        guix_draw_rect(x + a, y + a, x + n, y + m, col, s * 0.06f, t);
+        guix_draw_rect(x + m, y + a, x + b, y + n, col, s * 0.06f, t);
+        guix_draw_rect(x + m, y + m, x + b, y + b, col, s * 0.06f, t);
+        guix_draw_rect(x + a, y + s * 0.60f, x + n, y + b, col, s * 0.06f, t);
+        break;
+    }
+    case GUI_ICON_SERVER: {
+        const float a = s * 0.15f, b = s * 0.85f;
+        guix_draw_rect(x + a, y + s * 0.18f, x + b, y + s * 0.45f, col,
+                       s * 0.06f, t);
+        guix_draw_rect(x + a, y + s * 0.55f, x + b, y + s * 0.82f, col,
+                       s * 0.06f, t);
+        DOTF(x + s * 0.28f, y + s * 0.315f, s * 0.045f);
+        DOTF(x + s * 0.28f, y + s * 0.685f, s * 0.045f);
+        break;
+    }
+    case GUI_ICON_FILTER:
+        L(x + s * 0.16f, y + s * 0.28f, x + s * 0.84f, y + s * 0.28f);
+        L(x + s * 0.28f, y + s * 0.50f, x + s * 0.72f, y + s * 0.50f);
+        L(x + s * 0.40f, y + s * 0.72f, x + s * 0.60f, y + s * 0.72f);
+        break;
+    case GUI_ICON_ACTIVITY:
+        /* A single ECG stroke, flat-spike-flat. */
+        L(x + s * 0.10f, cy, x + s * 0.32f, cy);
+        L(x + s * 0.32f, cy, x + s * 0.44f, y + s * 0.24f);
+        L(x + s * 0.44f, y + s * 0.24f, x + s * 0.58f, y + s * 0.78f);
+        L(x + s * 0.58f, y + s * 0.78f, x + s * 0.68f, cy);
+        L(x + s * 0.68f, cy, x + s * 0.90f, cy);
+        break;
+    case GUI_ICON_GAUGE:
+        /* Dial arc from ~200 deg to ~340 deg, plus a needle. */
+        arc(cx, cy + s * 0.12f, s * 0.32f, PMX_PI * 1.10f, PMX_PI * 1.90f, col,
+            t, 18);
+        L(cx, cy + s * 0.12f, cx + s * 0.18f, cy - s * 0.14f);
+        break;
+    case GUI_ICON_SEARCH:
+        guix_draw_circle(x + s * 0.44f, y + s * 0.42f, s * 0.24f, col, t, 18);
+        L(x + s * 0.62f, y + s * 0.60f, x + s * 0.84f, y + s * 0.82f);
+        break;
+    case GUI_ICON_PAUSE:
+        L(x + s * 0.38f, y + s * 0.24f, x + s * 0.38f, y + s * 0.76f);
+        L(x + s * 0.62f, y + s * 0.24f, x + s * 0.62f, y + s * 0.76f);
+        break;
+    case GUI_ICON_TERMINAL:
+        L(x + s * 0.20f, y + s * 0.32f, x + s * 0.42f, cy);
+        L(x + s * 0.42f, cy, x + s * 0.20f, y + s * 0.68f);
+        L(x + s * 0.52f, y + s * 0.70f, x + s * 0.82f, y + s * 0.70f);
+        break;
+    case GUI_ICON_SWAP:
+        /* Down arrow on the left, up arrow on the right. */
+        L(x + s * 0.32f, y + s * 0.18f, x + s * 0.32f, y + s * 0.82f);
+        L(x + s * 0.32f, y + s * 0.82f, x + s * 0.18f, y + s * 0.62f);
+        L(x + s * 0.32f, y + s * 0.82f, x + s * 0.46f, y + s * 0.62f);
+        L(x + s * 0.68f, y + s * 0.82f, x + s * 0.68f, y + s * 0.18f);
+        L(x + s * 0.68f, y + s * 0.18f, x + s * 0.54f, y + s * 0.38f);
+        L(x + s * 0.68f, y + s * 0.18f, x + s * 0.82f, y + s * 0.38f);
+        break;
     default:
         break;
     }
@@ -202,31 +264,38 @@ void gui_icon_chain_rgba(int size, unsigned char *out) {
     }
     memset(out, 0, (size_t)size * (size_t)size * 4u);
 
+    /* Same geometry as guix_draw_chain_mark: the reference mark's 32x32
+     * viewBox, two overlapping HORIZONTAL links (17 x 13.2, rx 6.6, stroke
+     * 2.4) at x=2.6 and x=12.4, y=9.4. Keeping the two in step is the whole
+     * reason this rasterizer exists rather than a second image asset. */
     const float fs = (float)size;
-    const float pad = fs * 0.07f;
-    /* Floor the stroke so the mark still reads at 16 px, where a straight
-     * 3.2-unit scale would land under one pixel. */
-    float th = fs * 0.085f;
+    const float pad = fs * 0.04f;
+    const float u = (fs - 2.0f * pad) / 32.0f; /* one viewBox unit in px */
+    float th = 2.4f * u;
     if (th < 1.3f) {
-        th = 1.3f;
+        th = 1.3f; /* still legible at 16 px */
     }
-    /* 44 units = the mark's full path width (2 * offset + link width). */
-    const float k = (fs - 2.0f * pad - th) / 44.0f;
-    const float hw = 11.0f * k; /* half link width  */
-    const float hh = 17.0f * k; /* half link height */
-    const float ov = 11.0f * k; /* each link's offset from centre */
     const float half_th = th * 0.5f;
-    const float cx = fs * 0.5f;
-    const float cy = fs * 0.5f;
-    /* Where the right link crosses back over the left one. Mirrors the clip
-     * rect in guix_draw_chain_mark (cy + full_height * 0.10). */
-    const float band_y0 = cy + hh * 0.20f;
+    const float ox = pad;
+    const float oy = pad;
 
-    /* Two accent tones, so which link is in front stays readable at 16 px.
-     * Front/left #5B9BFF, back/right #2F6FE0 — the theme accent and its dim
-     * variant. Spelled in decimal: 0x5Bf would lex as the literal 0x5BF. */
-    const float a_r = 91.0f / 255.0f, a_g = 155.0f / 255.0f, a_b = 1.0f;
-    const float b_r = 47.0f / 255.0f, b_g = 111.0f / 255.0f, b_b = 224.0f / 255.0f;
+    /* Link half-extents and centres, in px. */
+    const float hw = 8.5f * u;  /* 17 / 2  */
+    const float hh = 6.6f * u;  /* 13.2 / 2 */
+    const float r = 6.6f * u;   /* corner radius */
+    const float link_cy = oy + 16.0f * u;
+    const float a_cx = ox + 20.9f * u; /* front link: 12.4 + 17/2 */
+    const float b_cx = ox + 11.1f * u; /* back link:  2.6 + 17/2  */
+
+    /* The joint bar through the overlap (x=16, y 12.4..19.6). */
+    const float bar_x = ox + 16.0f * u;
+    const float bar_y0 = oy + 12.4f * u;
+    const float bar_y1 = oy + 19.6f * u;
+
+    /* Accent + its dim variant, matching the dark theme's #22d3ee / #0e7490
+     * so the taskbar icon reads as the same brand as the sidebar mark. */
+    const float a_r = 34.0f / 255.0f, a_g = 211.0f / 255.0f, a_b = 238.0f / 255.0f;
+    const float b_r = 14.0f / 255.0f, b_g = 116.0f / 255.0f, b_b = 144.0f / 255.0f;
 
     enum { SS = 4 }; /* 4x4 supersampling — the only antialiasing here */
     const float inv_samples = 1.0f / (float)(SS * SS);
@@ -239,20 +308,22 @@ void gui_icon_chain_rgba(int size, unsigned char *out) {
                     float x = (float)px + ((float)sx + 0.5f) / (float)SS;
                     float y = (float)py + ((float)sy + 0.5f) / (float)SS;
                     /* Ring = the outline of the stadium, half_th either side. */
-                    if (fabsf(sd_round_box(x - (cx - ov), y - cy, hw, hh, hw)) <
+                    if (fabsf(sd_round_box(x - a_cx, y - link_cy, hw, hh, r)) <
                         half_th) {
                         cov_a += 1.0f;
                     }
-                    if (fabsf(sd_round_box(x - (cx + ov), y - cy, hw, hh, hw)) <
+                    if (fabsf(sd_round_box(x - b_cx, y - link_cy, hw, hh, r)) <
                         half_th) {
                         cov_b += 1.0f;
-                        if (y >= band_y0) {
-                            cov_band += 1.0f;
-                        }
+                    }
+                    /* The joint bar, drawn in the front link's colour. */
+                    if (fabsf(x - bar_x) < half_th && y >= bar_y0 &&
+                        y <= bar_y1) {
+                        cov_band += 1.0f;
                     }
                 }
             }
-            if (cov_a <= 0.0f && cov_b <= 0.0f) {
+            if (cov_a <= 0.0f && cov_b <= 0.0f && cov_band <= 0.0f) {
                 continue; /* leave it transparent */
             }
             cov_a *= inv_samples;
@@ -272,7 +343,7 @@ void gui_icon_chain_rgba(int size, unsigned char *out) {
     } while (0)
             PMX_OVER(b_r, b_g, b_b, cov_b);
             PMX_OVER(a_r, a_g, a_b, cov_a);
-            PMX_OVER(b_r, b_g, b_b, cov_band);
+            PMX_OVER(a_r, a_g, a_b, cov_band);
 #undef PMX_OVER
 
             if (pa <= 0.0f) {

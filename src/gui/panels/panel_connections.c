@@ -64,21 +64,6 @@ static bool event_matches(const gui_app *app, const pmx_conn_event *e) {
            ci_contains(port, f);
 }
 
-/* Wall-clock HH:MM:SS for an event's monotonic timestamp. */
-static void event_clock(uint64_t ts_ms, char *buf, size_t n) {
-    uint64_t age_ms = pmx_now_ms();
-    age_ms = age_ms > ts_ms ? age_ms - ts_ms : 0;
-    time_t wall = time(NULL) - (time_t)(age_ms / 1000u);
-    struct tm tmv;
-    memset(&tmv, 0, sizeof(tmv));
-#if defined(_WIN32)
-    localtime_s(&tmv, &wall);
-#else
-    localtime_r(&wall, &tmv);
-#endif
-    strftime(buf, n, "%H:%M:%S", &tmv);
-}
-
 /* Export destination: "<profile dir>\connections-YYYYmmdd-HHMMSS.csv". */
 static void export_path(const gui_app *app, char *buf, size_t n) {
     char dir[PMX_MAX_PATH];
@@ -229,28 +214,73 @@ static void tab_connections(gui_app *app) {
         for (size_t k = 0; k < n; k++) {
             pmx_conn_event *e = &evs[shown[k]];
             igTableNextRow(0, 0);
+            igPushID_Int((int)k);
+            const float rowh = 24.0f * s;
+
+            /* Monospace for the machine-readable columns, so times, hosts and
+             * ports line up down the table the way the design intends. */
             igTableSetColumnIndex(0);
-            char when[16];
-            event_clock(e->ts_ms, when, sizeof(when));
-            igPushStyleColor_Vec4(ImGuiCol_Text, v4(t->text_faint[0],
-                                                    t->text_faint[1],
-                                                    t->text_faint[2], 1));
-            igTextUnformatted(when, NULL);
-            igPopStyleColor(1);
+            {
+                char when[16];
+                gui_event_clock(e->ts_ms, when, sizeof(when));
+                float cx = 0, cy = 0;
+                guix_cursor_screen(&cx, &cy);
+                guix_draw_text_px(cx, cy, gui_theme_u32(t->text_faint), when,
+                                  11.5f, true);
+                igDummy(v2(1, rowh));
+            }
             igTableSetColumnIndex(1);
-            igTextUnformatted(e->app_name, NULL);
+            {
+                float cx = 0, cy = 0;
+                guix_cursor_screen(&cx, &cy);
+                guix_draw_text_px(cx, cy, gui_theme_u32(t->text), e->app_name,
+                                  12.5f, false);
+                igDummy(v2(1, rowh));
+            }
             igTableSetColumnIndex(2);
-            char tgt[300];
-            snprintf(tgt, sizeof(tgt), "%s:%u", e->host, (unsigned)e->port);
-            igTextUnformatted(tgt, NULL);
+            {
+                float cx = 0, cy = 0;
+                guix_cursor_screen(&cx, &cy);
+                float hw = 0;
+                guix_calc_text_px(e->host, 12.0f, true, &hw, NULL);
+                guix_draw_text_px(cx, cy, gui_theme_u32(t->text_dim), e->host,
+                                  12.0f, true);
+                char port[16];
+                snprintf(port, sizeof(port), ":%u", (unsigned)e->port);
+                guix_draw_text_px(cx + hw + 2.0f * s, cy,
+                                  gui_theme_u32(t->text_mute), port, 11.0f,
+                                  true);
+                igDummy(v2(1, rowh));
+            }
             igTableSetColumnIndex(3);
-            const float *vc = NULL;
-            verdict_color(t, e->verdict, &vc);
-            gui_status_pill(pmx_verdict_str(e->verdict), vc);
+            {
+                const float *vc = NULL;
+                verdict_color(t, e->verdict, &vc);
+                gui_verdict_chip(pmx_verdict_str(e->verdict), vc,
+                                 e->verdict == PMX_VERDICT_PROXY);
+            }
             igTableSetColumnIndex(4);
-            igTextUnformatted(e->via_label, NULL);
+            {
+                float cx = 0, cy = 0;
+                guix_cursor_screen(&cx, &cy);
+                guix_draw_text_px(cx, cy,
+                                  e->verdict == PMX_VERDICT_BLOCK
+                                      ? gui_theme_u32(t->text_mute)
+                                      : gui_theme_u32(t->text_dim),
+                                  e->via_label[0] ? e->via_label
+                                                  : "\xE2\x80\x94",
+                                  12.0f, false);
+                igDummy(v2(1, rowh));
+            }
             igTableSetColumnIndex(5);
-            igTextUnformatted(e->rule_name, NULL);
+            {
+                float cx = 0, cy = 0;
+                guix_cursor_screen(&cx, &cy);
+                guix_draw_text_px(cx, cy, gui_theme_u32(t->text_dim),
+                                  e->rule_name, 12.0f, false);
+                igDummy(v2(1, rowh));
+            }
+            igPopID();
         }
         if (app->log_autoscroll) {
             igSetScrollHereY(1.0f);
@@ -273,17 +303,22 @@ static void tab_log(gui_app *app) {
         pmx_mutex_lock(app->log_mutex);
         for (size_t i = 0; i < app->log_len; i++) {
             size_t idx = (app->log_head + i) % GUI_LOG_CAP;
-            cap += strlen(app->log[idx].text) + 1;
+            const gui_log_entry *le = &app->log[idx];
+            /* time + " [" + source + "] " + text + newline */
+            cap += strlen(le->time) + strlen(le->source) + strlen(le->text) + 6;
         }
         char *blob = (char *)malloc(cap + 1);
         if (blob != NULL) {
             size_t off = 0;
             for (size_t i = 0; i < app->log_len; i++) {
                 size_t idx = (app->log_head + i) % GUI_LOG_CAP;
-                size_t len = strlen(app->log[idx].text);
-                memcpy(blob + off, app->log[idx].text, len);
-                off += len;
-                blob[off++] = '\n';
+                const gui_log_entry *le = &app->log[idx];
+                int put = snprintf(blob + off, cap + 1 - off, "%s [%s] %s\n",
+                                   le->time, le->source, le->text);
+                if (put < 0 || (size_t)put >= cap + 1 - off) {
+                    break;
+                }
+                off += (size_t)put;
             }
             blob[off] = '\0';
         }
@@ -314,8 +349,10 @@ static void tab_log(gui_app *app) {
             if (le->level == PMX_LOG_ERROR) c = t->danger;
             else if (le->level == PMX_LOG_WARN) c = t->warn;
             else if (le->level >= PMX_LOG_INFO) c = t->text;
+            /* The subsystem tag is stored separately now, so put it back for
+             * the full view — this pane is the one people copy out of. */
             igPushStyleColor_Vec4(ImGuiCol_Text, v4(c[0], c[1], c[2], 1));
-            igTextWrapped("%s", le->text);
+            igTextWrapped("%s  [%s]  %s", le->time, le->source, le->text);
             igPopStyleColor(1);
         }
         pmx_mutex_unlock(app->log_mutex);

@@ -44,6 +44,7 @@ extern "C" {
 #include <unistd.h>   /* fork/execlp */
 #endif
 
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstddef>
@@ -54,6 +55,7 @@ namespace {
 GLFWwindow *g_window = nullptr;
 ImFont *g_font_body = nullptr;
 ImFont *g_font_h1 = nullptr;
+ImFont *g_font_mono = nullptr;
 float g_scale = 1.0f;
 
 void glfw_error_cb(int code, const char *desc) {
@@ -102,7 +104,42 @@ bool load_system_fonts(float px_body, float px_h1) {
     if (!g_font_h1) {
         g_font_h1 = io.Fonts->AddFontFromFileTTF(chosen, px_h1);
     }
+
+    // A real monospace face for the columns the design sets in mono: times,
+    // pids, hosts, byte counts and the log strip. Falling back to the UI face
+    // would lose the column alignment those are there to provide.
+    static const char *mono_candidates[] = {
+#if defined(_WIN32)
+        "C:\\Windows\\Fonts\\consola.ttf",
+        "C:\\Windows\\Fonts\\lucon.ttf",
+        "C:\\Windows\\Fonts\\cour.ttf",
+#elif defined(__APPLE__)
+        "/System/Library/Fonts/SFNSMono.ttf",
+        "/System/Library/Fonts/Menlo.ttc",
+#else
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+#endif
+    };
+    for (const char *path : mono_candidates) {
+        std::FILE *f = std::fopen(path, "rb");
+        if (f) {
+            std::fclose(f);
+            g_font_mono = io.Fonts->AddFontFromFileTTF(path, px_body);
+            break;
+        }
+    }
+    if (!g_font_mono) {
+        g_font_mono = g_font_body; // degrade to the UI face rather than fail
+    }
     return g_font_body != nullptr;
+}
+
+// Push `f` at a logical size, DPI-scaled. imgui 1.92 rasterizes on demand, so
+// any size is valid; a null font falls back to the current one.
+void push_font_sized(ImFont *f, float px) {
+    ImFont *use = f ? f : ImGui::GetFont();
+    ImGui::PushFont(use, px * g_scale);
 }
 } // namespace
 
@@ -142,8 +179,12 @@ bool guix_init(const char *title, int width, int height) {
     io.IniFilename = nullptr; // don't litter an imgui.ini
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
-    float px_body = 16.0f * g_scale;
-    float px_h1 = 22.0f * g_scale;
+    // The design is dense: 13px UI text, 16px panel titles, 10-12px for the
+    // small labels and monospace columns. These are the BASELINE sizes; any
+    // other size is reachable through guix_push_font_px (imgui 1.92 sizes
+    // fonts dynamically).
+    float px_body = 13.0f * g_scale;
+    float px_h1 = 16.0f * g_scale;
     if (!load_system_fonts(px_body, px_h1)) {
         io.Fonts->AddFontDefault();
         g_font_body = nullptr;
@@ -650,6 +691,84 @@ void guix_pop_font(void) {
     }
 }
 
+void guix_push_font_px(float px) { push_font_sized(g_font_body, px); }
+void guix_push_bold_px(float px) { push_font_sized(g_font_h1, px); }
+void guix_push_mono_px(float px) { push_font_sized(g_font_mono, px); }
+
+void guix_calc_text_px(const char *text, float px, bool mono, float *w,
+                       float *h) {
+    ImFont *f = mono ? g_font_mono : g_font_body;
+    if (f == nullptr) {
+        f = ImGui::GetFont();
+    }
+    ImVec2 v = f->CalcTextSizeA(px * g_scale, FLT_MAX, 0.0f, text ? text : "");
+    if (w) *w = v.x;
+    if (h) *h = v.y;
+}
+
+void guix_draw_text_px(float x, float y, unsigned col, const char *text,
+                       float px, bool mono) {
+    ImFont *f = mono ? g_font_mono : g_font_body;
+    if (f == nullptr) {
+        f = ImGui::GetFont();
+    }
+    ImGui::GetWindowDrawList()->AddText(f, px * g_scale, ImVec2(x, y),
+                                        (ImU32)col, text);
+}
+
+// Letter-spacing has no imgui equivalent, so the small uppercase labels the
+// design leans on are drawn a glyph at a time with `tracking` px between them.
+// Length in bytes of the UTF-8 sequence starting at `p`. Stepping one BYTE at
+// a time here would split multi-byte characters (the design's "·" is two
+// bytes) and draw each half as a missing-glyph box.
+static int utf8_seq_len(const char *p) {
+    unsigned char c = (unsigned char)*p;
+    if (c < 0x80) return 1;
+    if ((c >> 5) == 0x06) return 2;
+    if ((c >> 4) == 0x0E) return 3;
+    if ((c >> 3) == 0x1E) return 4;
+    return 1; // malformed: consume one byte rather than loop forever
+}
+
+void guix_draw_text_tracked(float x, float y, unsigned col, const char *text,
+                            float px, float tracking) {
+    if (text == nullptr) {
+        return;
+    }
+    ImFont *f = g_font_body ? g_font_body : ImGui::GetFont();
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const float size = px * g_scale;
+    const float track = tracking * g_scale;
+    char glyph[5];
+    for (const char *p = text; *p;) {
+        int n = utf8_seq_len(p);
+        std::memcpy(glyph, p, (size_t)n);
+        glyph[n] = '\0';
+        dl->AddText(f, size, ImVec2(x, y), (ImU32)col, glyph);
+        x += f->CalcTextSizeA(size, FLT_MAX, 0.0f, glyph).x + track;
+        p += n;
+    }
+}
+
+float guix_calc_text_tracked_w(const char *text, float px, float tracking) {
+    if (text == nullptr || *text == '\0') {
+        return 0.0f;
+    }
+    ImFont *f = g_font_body ? g_font_body : ImGui::GetFont();
+    const float size = px * g_scale;
+    const float track = tracking * g_scale;
+    float w = 0.0f;
+    char glyph[5];
+    for (const char *p = text; *p;) {
+        int n = utf8_seq_len(p);
+        std::memcpy(glyph, p, (size_t)n);
+        glyph[n] = '\0';
+        w += f->CalcTextSizeA(size, FLT_MAX, 0.0f, glyph).x + track;
+        p += n;
+    }
+    return w - track; // no trailing gap after the last glyph
+}
+
 // ---- geometry ------------------------------------------------------------
 void guix_content_avail(float *w, float *h) {
     ImVec2 v = ImGui::GetContentRegionAvail();
@@ -835,29 +954,32 @@ float guix_anim_toward(const char *id, float target, float speed) {
     return cur;
 }
 
+// The brand mark: two overlapping HORIZONTAL rounded links with a bar through
+// the overlap. Geometry mirrors the reference SVG's 32x32 viewBox exactly --
+// rects at x=2.6 and x=12.4, y=9.4, 17x13.2, rx 6.6, stroke 2.4, with the
+// trailing link at reduced opacity and a 2.4-wide bar from y=12.4 to 19.6.
+// `scale` is the size of that viewBox in pixels / 32.
 void guix_draw_chain_mark(float cx, float cy, float scale, unsigned col_a,
                           unsigned col_b, float thickness) {
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    const float lw = 22.0f * scale; // link width
-    const float lh = 34.0f * scale; // link height
-    const float ov = 11.0f * scale; // horizontal offset of each link from center
-    const float th = thickness * scale;
-    const float rounding = lw * 0.5f;
+    (void)thickness; // the mark's stroke is part of its geometry, not a knob
 
-    const float ax0 = cx - ov - lw * 0.5f, ax1 = cx - ov + lw * 0.5f;
-    const float ay0 = cy - lh * 0.5f, ay1 = cy + lh * 0.5f;
-    const float bx0 = cx + ov - lw * 0.5f, bx1 = cx + ov + lw * 0.5f;
-    const float by0 = cy - lh * 0.5f, by1 = cy + lh * 0.5f;
+    // viewBox (0,0)-(32,32) -> screen, centred on (cx, cy).
+    const float u = scale;                 // one viewBox unit in px
+    const float ox = cx - 16.0f * u;
+    const float oy = cy - 16.0f * u;
+    const float th = 2.4f * u;
+    const float rx = 6.6f * u;
 
-    // B behind, A in front...
-    ring_rrect(dl, bx0, by0, bx1, by1, rounding, (ImU32)col_b, th);
-    ring_rrect(dl, ax0, ay0, ax1, ay1, rounding, (ImU32)col_a, th);
-    // ...then re-stroke B's left edge over A in the lower overlap so the two
-    // links appear interlocked.
-    dl->PushClipRect(ImVec2(bx0 - th, cy + lh * 0.10f), ImVec2(ax1 + th, by1 + th),
-                     true);
-    ring_rrect(dl, bx0, by0, bx1, by1, rounding, (ImU32)col_b, th);
-    dl->PopClipRect();
+    // Back link (drawn dimmer, like strokeOpacity 0.55).
+    ring_rrect(dl, ox + 2.6f * u, oy + 9.4f * u, ox + 19.6f * u, oy + 22.6f * u,
+               rx, (ImU32)col_b, th);
+    // Front link.
+    ring_rrect(dl, ox + 12.4f * u, oy + 9.4f * u, ox + 29.4f * u,
+               oy + 22.6f * u, rx, (ImU32)col_a, th);
+    // The bar through the overlap that reads as the joint.
+    dl->AddLine(ImVec2(ox + 16.0f * u, oy + 12.4f * u),
+                ImVec2(ox + 16.0f * u, oy + 19.6f * u), (ImU32)col_a, th);
 }
 
 } // extern "C"

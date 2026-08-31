@@ -30,6 +30,16 @@ typedef enum gui_icon_id {
     GUI_ICON_GRIP, /* drag handle (dots) */
     GUI_ICON_LIST,
     GUI_ICON_ROUTE,
+    /* Nav + chrome glyphs matching the reference design's icon set. */
+    GUI_ICON_GRID,     /* dashboard: four panes            */
+    GUI_ICON_SERVER,   /* proxy servers: stacked units     */
+    GUI_ICON_FILTER,   /* rules: descending filter lines   */
+    GUI_ICON_ACTIVITY, /* connections: an ECG pulse        */
+    GUI_ICON_GAUGE,    /* checker: a dial + needle         */
+    GUI_ICON_SEARCH,
+    GUI_ICON_PAUSE,
+    GUI_ICON_TERMINAL,
+    GUI_ICON_SWAP,     /* throughput: opposed arrows       */
     GUI_ICON__COUNT
 } gui_icon_id;
 

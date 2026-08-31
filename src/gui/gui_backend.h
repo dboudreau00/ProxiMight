@@ -110,6 +110,27 @@ double guix_time(void);      /* seconds since start (for animation)  */
 void guix_push_heading_font(void);
 void guix_pop_font(void);
 
+/* ---- type scale ---------------------------------------------------------
+ * imgui 1.92 sizes fonts dynamically, so the whole UI can use one loaded face
+ * at many sizes. Sizes are in LOGICAL px and are DPI-scaled internally, so
+ * callers pass the design's number (11, 12.5, 13, 16 ...) directly.
+ * Every push must be paired with guix_pop_font(). */
+void guix_push_font_px(float px);      /* body / UI face   */
+void guix_push_bold_px(float px);      /* semibold face    */
+void guix_push_mono_px(float px);      /* monospace face   */
+
+/* Text metrics for an arbitrary face+size without pushing it. */
+void guix_calc_text_px(const char *text, float px, bool mono, float *w,
+                       float *h);
+
+/* Draw text in a specific face+size at a screen position. */
+void guix_draw_text_px(float x, float y, unsigned col, const char *text,
+                       float px, bool mono);
+/* Same, but letter-spaced — the design's small uppercase labels. */
+void guix_draw_text_tracked(float x, float y, unsigned col, const char *text,
+                            float px, float tracking);
+float guix_calc_text_tracked_w(const char *text, float px, float tracking);
+
 /* ---- geometry getters (stable C wrappers) ----------------------------- */
 void guix_content_avail(float *w, float *h);
 void guix_cursor_screen(float *x, float *y);

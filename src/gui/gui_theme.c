@@ -22,14 +22,16 @@ void gui_theme_dark(gui_theme *t) {
     }
     t->dark = true;
     setc(t->bg,        0.027f, 0.039f, 0.063f, 1.0f); /* #070a10 */
+    setc(t->bg_mid,    0.039f, 0.055f, 0.090f, 1.0f); /* #0a0e17 */
     setc(t->bg_top,    0.051f, 0.075f, 0.125f, 1.0f); /* #0d1320 */
-    setc(t->surface,   0.055f, 0.075f, 0.114f, 1.0f); /* #0e131d, opaque */
-    setc(t->glass,     1.000f, 1.000f, 1.000f, 0.035f);
+    setc(t->surface,   0.039f, 0.055f, 0.086f, 1.0f); /* #0a0e16, opaque */
+    setc(t->glass,     1.000f, 1.000f, 1.000f, 0.030f);
     setc(t->surface2,  1.000f, 1.000f, 1.000f, 0.055f);
     setc(t->border,    1.000f, 1.000f, 1.000f, 0.10f);
-    setc(t->text,      0.886f, 0.910f, 0.941f, 1.0f); /* #e2e8f0 */
-    setc(t->text_dim,  0.580f, 0.639f, 0.722f, 1.0f); /* #94a3b8 */
-    setc(t->text_faint,0.392f, 0.455f, 0.545f, 1.0f); /* #64748b */
+    setc(t->text,      0.886f, 0.910f, 0.941f, 1.0f); /* #e2e8f0 slate-200 */
+    setc(t->text_dim,  0.580f, 0.639f, 0.722f, 1.0f); /* #94a3b8 slate-400 */
+    setc(t->text_faint,0.392f, 0.455f, 0.545f, 1.0f); /* #64748b slate-500 */
+    setc(t->text_mute, 0.278f, 0.333f, 0.412f, 1.0f); /* #475569 slate-600 */
     setc(t->accent,    0.133f, 0.827f, 0.933f, 1.0f); /* #22d3ee */
     setc(t->accent_dim,0.055f, 0.455f, 0.565f, 1.0f); /* #0e7490 */
     setc(t->accent_text,0.027f,0.039f, 0.063f, 1.0f); /* ink on cyan */
@@ -44,6 +46,7 @@ void gui_theme_light(gui_theme *t) {
     }
     t->dark = false;
     setc(t->bg,        0.957f, 0.969f, 0.976f, 1.0f);
+    setc(t->bg_mid,    0.937f, 0.957f, 0.969f, 1.0f);
     setc(t->bg_top,    0.918f, 0.945f, 0.961f, 1.0f);
     setc(t->surface,   1.000f, 1.000f, 1.000f, 1.0f);
     setc(t->glass,     1.000f, 1.000f, 1.000f, 1.0f); /* light cards stay solid */
@@ -52,6 +55,7 @@ void gui_theme_light(gui_theme *t) {
     setc(t->text,      0.106f, 0.141f, 0.188f, 1.0f);
     setc(t->text_dim,  0.333f, 0.376f, 0.431f, 1.0f);
     setc(t->text_faint,0.541f, 0.580f, 0.635f, 1.0f);
+    setc(t->text_mute, 0.627f, 0.663f, 0.710f, 1.0f);
     /* Same cyan family, pulled down for contrast on white; white text works. */
     setc(t->accent,    0.031f, 0.569f, 0.698f, 1.0f); /* #0891b2 */
     setc(t->accent_dim,0.055f, 0.455f, 0.565f, 1.0f); /* #0e7490 */
