@@ -12,7 +12,6 @@ rules you write, per profile — behind a kill-switch designed to fail closed.
 
 [![version](https://img.shields.io/badge/version-2.0.0-blue)](CHANGELOG.md)
 [![audit](https://img.shields.io/badge/external%20audit-none-red)](SECURITY.md)
-[![redirection](https://img.shields.io/badge/redirection-unproven%20on%20the%20wire-red)](docs/SETUP-WINDIVERT.md)
 [![tests](https://img.shields.io/badge/CTest-16%2F16%20Debug%20%26%20Release-brightgreen)](tests)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
