@@ -2,6 +2,8 @@
 
 # ProxiMight
 
+<img src="assets/logo.png" width="380" alt="ProxiMight — control your network">
+
 **A per-application proxifier for Windows.**
 Force any app's traffic through the SOCKS/HTTP proxies **you** choose — decided by
 rules you write, per profile — behind a kill-switch designed to fail closed.
