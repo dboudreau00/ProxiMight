@@ -26,18 +26,7 @@ rules you write, per profile — behind a kill-switch designed to fail closed.
 
 ---
 
-> ### Read this before anything else
->
-> ProxiMight **sees** and **blocks** real per-application connections today. It does
-> **not** yet have a verified ability to **redirect** them to a proxy — that code
-> path is written, unit-tested and reviewed, but **no packet has ever been observed
-> going through it**. `caps.real` is `false`, the UI says so on every screen, and a
-> `Proxy` verdict deliberately **fails closed** rather than leaking out unproxied.
->
-> The version number is a release label, not a capability claim. It is unaudited.
-> If a traffic leak would harm you, **wait**.
 
----
 
 ## Contents
 
