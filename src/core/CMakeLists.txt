@@ -62,6 +62,20 @@ if(WIN32)
     # profile sealing in pmx_protect.c).
     target_link_libraries(proximight_core PUBLIC ws2_32 iphlpapi crypt32)
 
+    # --- Real kill-switch enforcement via WFP --------------------------------
+    # fwpuclnt ships with the Windows SDK, so unlike WinDivert there is nothing
+    # for the user to supply and nothing gated on a licence. It is still a
+    # RUNTIME privilege question: engaging needs Administrator, and failing that
+    # lockdown reports FAILED_OPEN rather than pretending to block.
+    option(PMX_ENABLE_WFP "Build the real WFP kill-switch firewall" ON)
+    if(PMX_ENABLE_WFP)
+        target_link_libraries(proximight_core PRIVATE fwpuclnt)
+        target_compile_definitions(proximight_core PRIVATE PMX_HAVE_WFP)
+        message(STATUS "WFP kill switch enabled (needs Administrator at run time)")
+    else()
+        message(STATUS "WFP kill switch disabled -> lockdown uses the stub firewall")
+    endif()
+
     # --- Optional: WinDivert SDK (real per-app connection monitoring) --------
     # We deliberately do NOT bundle the driver: you supply and verify your own
     # copy. Drop the SDK under third_party/windivert (or point PMX_WINDIVERT_DIR

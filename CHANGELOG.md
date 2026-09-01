@@ -4,6 +4,125 @@ All notable changes to ProxiMight. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); versions follow
 [SemVer](https://semver.org/), with `0.x` meaning the API can still move.
 
+## [2.1.0] — 2026-09-01
+
+Two of the longest-standing roadmap gaps: the kill switch now has real
+enforcement behind it, and failover actually fails over.
+
+### Added — real WFP kill-switch enforcement
+
+`firewall_wfp.c` was a scaffold that returned NULL, so lockdown always fell
+back to the stub that merely logged what it *would* block. It now installs a
+genuine default-deny posture through the Windows Filtering Platform:
+
+- a blanket BLOCK at `FWPM_LAYER_ALE_AUTH_CONNECT_V4` and `_V6`,
+- PERMIT for loopback (the relay lives there),
+- PERMIT per allowlisted endpoint, resolved to addresses **before** the filters
+  go in — once default-deny is live, DNS is blocked too, so a name looked up
+  afterwards could never resolve,
+- all installed inside one transaction, rolled back on any failure.
+
+**The safety property that matters most:** the WFP engine handle is opened with
+`FWPM_SESSION_FLAG_DYNAMIC`. Every object belongs to that session, so the rules
+vanish the moment the process exits — cleanly, crashed, or killed. A kill
+switch whose rules outlive the process that made them is not a safety feature,
+it is a way to brick a machine; nothing is ever written persistently and there
+is no "clean up last time's leftovers" path because there cannot be leftovers.
+
+`block_ipv6` is honoured by never punching a v6 hole, so the blanket v6 block
+stands. `block_dns_leak` deliberately installs **no** extra filter: under
+default-deny, DNS to anything not allowlisted is already blocked, and a
+higher-weight block on port 53 would also override the endpoint permits and
+break a tunnel that deliberately runs on :53. That reasoning is in the source
+rather than a silent no-op.
+
+Enabled by default on Windows via `PMX_ENABLE_WFP` (fwpuclnt ships with the
+SDK — unlike WinDivert there is nothing to supply and no licence question).
+
+### Added — failover that fails over
+
+- The health watcher now probes **every enabled proxy in rotation**, not just
+  the primary. Knowing only that the primary is down tells you to block, not
+  where else to go.
+- `pmx_health_view` carries the resulting down-list into resolution.
+  **REDUNDANCY** chains take the first alternative not marked down — that is
+  the failover. **SEQUENTIAL** chains deliberately ignore health: their hops
+  are the protection the user asked for, so skipping a sick one would
+  under-proxy.
+- If *every* alternative is rated down, the flow still routes through the first
+  enabled one rather than failing: the checker can be stale, the connection
+  attempt is better evidence, and it goes through a proxy either way. Health is
+  a preference, never a reason to send traffic direct.
+- `PMX_LOCKDOWN_FAIL_BACKUP` stops being a synonym for fail-closed. It reports
+  `FAILING_OVER` while a healthy alternative exists and blocks when none does —
+  and **keeps the firewall engaged in both cases**. The allowlist already
+  contains every enabled proxy, so a backup is reachable without opening egress
+  at all; dropping the filters to "allow" a failover would hand every other
+  process a window to leak through.
+
+### Verified
+
+- 17/17 CTest suites in both Debug and Release; both presets clean under
+  `PMX_WERROR=ON`. New `test_failover` covers redundancy routing around a dead
+  alternative, sequential chains refusing to, the FAIL_BACKUP state machine,
+  and that failing over never disengages the firewall.
+- The WFP **refusal** path was exercised on the running app: unelevated,
+  `FwpmEngineOpen` is denied, and lockdown logs "could not engage the firewall
+  (insufficient privilege) — traffic is NOT being blocked" and reports
+  `Failed open — leaking` rather than claiming protection.
+
+### Fixed — from this pass's own adversarial review
+
+A four-lens read of this diff found problems worth naming, all of them the
+kind that only appear once the code is real:
+
+- **No DNS carve-out.** Default-deny blocks port 53 for every process, so once
+  the proxy hostname's resolver-cache entry expired the health probe's
+  `getaddrinfo` would fail forever, lockdown could never accumulate the
+  successes needed to restore, and the machine sat blocked with a healthy
+  proxy. It now permits DNS to the system's own configured resolvers — a
+  deliberate, narrow hole, without which the kill switch deadlocks itself.
+- **Re-engage opened a gap.** Updating the allowlist closed the dynamic
+  session first, deleting every filter, then spent seconds inside
+  `getaddrinfo` rebuilding — fully unfiltered egress while the UI said
+  "blocking". Worse, `pmx_lockdown_set_allowlist` discarded the result, so a
+  failed rebuild left lockdown reporting a blocking state with zero filters
+  installed. The replacement session is now built and committed before the old
+  one is retired, and failures are reported.
+- **A total blackout was reported as success.** If none of the allowlisted
+  endpoints resolved, engage returned `PMX_OK` having cut the machine off
+  completely. It now refuses.
+- **Proxies were marked down on their first failed probe** — `calloc` left
+  `healthy` false, so hysteresis never applied. New health slots start
+  optimistic.
+- **`FAILING_OVER` latched.** The trip branch only fires from `ARMED_HEALTHY`,
+  so losing the last backup never became blocking. It is re-evaluated now.
+- **Unprobed proxies counted as available backups**, letting `FAIL_BACKUP`
+  claim a healthy alternative nobody had ever contacted.
+- **Health verdicts survived a profile load**, applying one profile's ids to
+  another profile's proxies.
+- A GUID collision on the provider/sublayer was treated as success, which
+  could have hung our filters off a foreign — possibly persistent — session,
+  defeating the die-with-the-process guarantee. It now refuses.
+- Caught before review: rotating the probe across N proxies divided the kill
+  switch's trip time by N. The tick scales so the primary keeps its cadence.
+
+### Still NOT verified
+
+**No WFP filter has ever actually been installed.** That needs Administrator
+and cuts the machine's egress, so it stays a you-drive-it test, exactly like
+the WinDivert wire test. The README ledger says "written, unverified" for
+kill-switch enforcement, not "real".
+
+**A known conflict, documented rather than hidden:** `ALE_AUTH_CONNECT` sees
+the ORIGINAL destination, but the WinDivert backend rewrites the destination
+later, at the network layer. So with a redirecting backend the default-deny
+filters would block a proxied app's connect before the rewrite happens. It
+fails closed rather than leaking, and PROXY verdicts already fail closed today
+(`caps.real` is false), so the conflict is latent — but the kill switch and a
+working redirect cannot both be on until it is resolved, probably with an
+`ALE_APP_ID` permit for redirected processes.
+
 ## [2.0.2] — 2026-08-31
 
 A packaging release. The engine is unchanged; the shipped binary now matches

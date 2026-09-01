@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(ProxiMight
-    VERSION 2.0.2
+    VERSION 2.1.0
     DESCRIPTION "A per-application proxifier for Windows & macOS"
     LANGUAGES C CXX
 )

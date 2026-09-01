@@ -18,6 +18,7 @@ set(PMX_TESTS
     test_relay_chain
     test_uistate
     test_export
+    test_failover
 )
 
 foreach(t ${PMX_TESTS})

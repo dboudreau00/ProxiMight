@@ -140,7 +140,21 @@ struct pmx_lockdown {
     int fails;
     int succ;
     bool armed;
+    /* Set by the engine from live per-proxy health. Only FAIL_BACKUP reads it:
+     * it is the difference between "the proxy path is gone" (block) and "this
+     * proxy is gone, use the other one" (fail over). */
+    bool backup_available;
 };
+
+void pmx_lockdown_set_backup_available(pmx_lockdown *ld, bool available) {
+    if (ld != NULL) {
+        ld->backup_available = available;
+    }
+}
+
+bool pmx_lockdown_backup_available(const pmx_lockdown *ld) {
+    return ld != NULL && ld->backup_available;
+}
 
 pmx_lockdown *pmx_lockdown_create(const pmx_lockdown_policy *policy,
                                   pmx_firewall *fw) {
@@ -279,9 +293,19 @@ void pmx_lockdown_set_allowlist(pmx_lockdown *ld, const pmx_fw_endpoint *eps,
          i++) {
         ld->allow[ld->allow_count++] = eps[i];
     }
-    /* Re-apply live if we're currently enforcing. */
+    /* Re-apply live if we're currently enforcing. A FAILED re-apply must not
+     * leave us reporting a blocking state: the previous filters may be gone,
+     * or the new ones may never have gone in, and either way we are no longer
+     * enforcing what we claim. */
     if (ld->armed && ld->fw != NULL && ld->fw->is_engaged(ld->fw)) {
-        apply_engage(ld);
+        pmx_status st = apply_engage(ld);
+        if (st != PMX_OK) {
+            PMX_LOGE("[lockdown] could not re-apply the allowlist (%s) — "
+                     "reporting FAILED OPEN rather than a protection that is "
+                     "not in force.",
+                     pmx_status_str(st));
+            ld->state = PMX_LD_FAILED_OPEN;
+        }
     }
 }
 
@@ -331,6 +355,29 @@ pmx_status pmx_lockdown_on_health(pmx_lockdown *ld, bool healthy, bool *changed)
 
     pmx_lockdown_state prev = ld->state;
 
+    /* FAILING_OVER is a claim about the present ("a healthy alternative
+     * exists"), so it has to be re-checked on every observation. The trip
+     * branch below only fires from ARMED_HEALTHY, so without this the state
+     * would latch: once failing over, losing the last backup would never turn
+     * into blocking, and the panel would keep promising continuity that is
+     * gone. */
+    if (!healthy && ld->state == PMX_LD_FAILING_OVER &&
+        !ld->backup_available) {
+        pmx_status est = PMX_OK;
+        if (ld->fw == NULL || !ld->fw->is_engaged(ld->fw)) {
+            est = apply_engage(ld);
+        }
+        if (est != PMX_OK) {
+            PMX_LOGE("[lockdown] last backup died and the firewall could not be "
+                     "engaged (%s) — traffic is NOT being blocked.",
+                     pmx_status_str(est));
+            ld->state = PMX_LD_FAILED_OPEN;
+        } else {
+            PMX_LOGW("[lockdown] last healthy alternative is gone — blocking.");
+            ld->state = PMX_LD_TRIPPED_BLOCKING;
+        }
+    }
+
     if (healthy && ld->state != PMX_LD_ARMED_HEALTHY &&
         ld->succ >= ld->policy.successes_before_restore) {
         /* Proxy recovered. */
@@ -360,6 +407,15 @@ pmx_status pmx_lockdown_on_health(pmx_lockdown *ld, bool healthy, bool *changed)
             break;
         }
         case PMX_LOCKDOWN_FAIL_BACKUP: {
+            /* Either way the firewall STAYS ENGAGED. The allowlist already
+             * contains every enabled proxy (see rebuild_allowlist), so a
+             * backup is reachable without opening egress at all — dropping the
+             * filters to "allow" a failover would hand every other process a
+             * window to leak through, which is precisely what this mode exists
+             * to prevent. Failover is a ROUTING change, not a firewall one.
+             *
+             * What backup_available changes is only what we report, and the
+             * routing that pmx_health_view drives underneath. */
             pmx_status est = PMX_OK;
             if (ld->fw == NULL || !ld->fw->is_engaged(ld->fw)) {
                 est = apply_engage(ld);
@@ -369,8 +425,15 @@ pmx_status pmx_lockdown_on_health(pmx_lockdown *ld, bool healthy, bool *changed)
                          "(%s) — traffic is NOT being blocked.",
                          pmx_status_str(est));
                 ld->state = PMX_LD_FAILED_OPEN;
-            } else {
+            } else if (ld->backup_available) {
+                PMX_LOGW("[lockdown] primary proxy down — routing through a "
+                         "healthy alternative; egress stays restricted to the "
+                         "allowlist.");
                 ld->state = PMX_LD_FAILING_OVER;
+            } else {
+                PMX_LOGW("[lockdown] primary proxy down and no healthy backup — "
+                         "blocking.");
+                ld->state = PMX_LD_TRIPPED_BLOCKING;
             }
             break;
         }
@@ -398,6 +461,13 @@ pmx_status pmx_lockdown_on_health(pmx_lockdown *ld, bool healthy, bool *changed)
 
 pmx_lockdown_state pmx_lockdown_get_state(const pmx_lockdown *ld) {
     return ld ? ld->state : PMX_LD_INACTIVE;
+}
+
+const char *pmx_lockdown_firewall_name(const pmx_lockdown *ld) {
+    if (ld == NULL || ld->fw == NULL || ld->fw->name == NULL) {
+        return "none";
+    }
+    return ld->fw->name;
 }
 int pmx_lockdown_consecutive_failures(const pmx_lockdown *ld) {
     return ld ? ld->fails : 0;

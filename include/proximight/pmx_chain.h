@@ -5,13 +5,19 @@
  *             Fully implemented: each handshake rides inside the tunnel the
  *             previous hop established (see test_relay_chain).
  * REDUNDANCY: hops are interchangeable alternatives rather than a path.
+ *             Resolution takes ONE of them, preferring the first the health
+ *             watcher has not marked down — that is the failover. The engine
+ *             probes every enabled proxy in rotation to keep that picture
+ *             current (see pmx_health_view in pmx_engine.h).
  *
- * NOT YET IMPLEMENTED for REDUNDANCY: health-based selection and failover.
- * Resolution takes hop 0 unconditionally and never asks whether it is reachable,
- * so a redundancy chain currently behaves like a one-hop chain. If that hop is
- * down the flow fails closed — safe, but not the continuity the name promises.
- * Making it real means feeding pmx_checker's health into pmx_engine's resolve
- * step; until then do not describe this as failover in the UI or docs.
+ *             If every alternative is rated down it still routes through the
+ *             first enabled one rather than failing the flow: the checker can
+ *             be stale, the connection attempt is better evidence, and it goes
+ *             through a proxy either way. Health is a preference, never a
+ *             reason to send traffic direct.
+ *
+ * Health deliberately does NOT touch SEQUENTIAL chains: their hops are the
+ * protection the user asked for, so skipping a sick one would under-proxy.
  */
 #ifndef PROXIMIGHT_PMX_CHAIN_H
 #define PROXIMIGHT_PMX_CHAIN_H

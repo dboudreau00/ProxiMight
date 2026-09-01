@@ -10,9 +10,9 @@ rules you write, per profile — behind a kill-switch designed to fail closed.
 
 *C11 core. Dear ImGui front-end. Chain-link by design.*
 
-[![version](https://img.shields.io/badge/version-2.0.2-blue)](CHANGELOG.md)
+[![version](https://img.shields.io/badge/version-2.1.0-blue)](CHANGELOG.md)
 [![audit](https://img.shields.io/badge/external%20audit-none-red)](SECURITY.md)
-[![tests](https://img.shields.io/badge/CTest-16%2F16%20Debug%20%26%20Release-brightgreen)](tests)
+[![tests](https://img.shields.io/badge/CTest-17%2F17%20Debug%20%26%20Release-brightgreen)](tests)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 <br>
@@ -46,7 +46,7 @@ through proxies chosen by **per-profile rules**.
 |---|---|
 | **Proxy servers** | HTTP CONNECT, SOCKS4, SOCKS4a, SOCKS5, with per-server auth. *HTTPS-to-proxy is declared but returns `UNSUPPORTED` — it needs a TLS library.* |
 | **Rules** | Match on application, target host and port. Ordered, **first match wins**, with a Default rule. Drag to reorder. Act `Proxy` / `Direct` / `Block`. |
-| **Chains** | **Sequential** chains tunnel hop by hop, each handshake riding *inside* the tunnel the previous hop established. **Redundancy** chains are a set of alternatives — today only the first is used. |
+| **Chains** | **Sequential** chains tunnel hop by hop, each handshake riding *inside* the tunnel the previous hop established. **Redundancy** chains are a set of alternatives, and now pick the first one the health watcher has not marked down. |
 | **Checker** | Reachability, proxy handshake, latency, ICMP ping, optional egress IP, and per-hop checks for every chain. |
 | **Network path** | MTR-style traceroute with per-hop loss / best / avg / worst. **No Administrator required.** |
 | **VPN tunnels** | Import OpenVPN `.ovpn` and WireGuard `.conf` as the overarching tunnel. ProxiMight reads them to allowlist the endpoint in lockdown — it **never copies your keys**. |
@@ -71,8 +71,8 @@ The honest ledger. "Real" means it has been *observed* working, not merely writt
 | VPN config ingestion | ✅ **real** | Both parsers tested, including config-injection resistance |
 | Profile sealed at rest | ✅ **real** | DPAPI; legacy plaintext migrates on first load |
 | **Proxy redirection** | 🔴 **written, unproven** | The NAT-to-relay rewrite has never been observed on the wire. Fails closed. |
-| **Kill-switch enforcement** | 🔴 **stub** | Lockdown logs precisely what it *would* block. Real WFP filters are next. |
-| Failover | 🔴 **not built** | Redundancy chains use hop 0 without checking health; "fail to backup" blocks like fail-closed |
+| **Kill-switch enforcement** | 🟠 **written, unverified** | Real WFP filters (default-deny + allowlist, dynamic session). The refusal path is verified — unelevated it reports "traffic is NOT being blocked" — but **no filter has ever been installed**, because that needs Administrator and blocks the machine's egress. |
+| Failover | 🟠 **built, not observed** | Redundancy chains route around a proxy the health watcher rates down; `Fail to backup` reports failing-over while a healthy alternative exists and blocks when none does, keeping the firewall engaged throughout. Covered by unit tests, but never watched end-to-end against a genuinely dead proxy — which is what "real" means in this table. |
 | HTTPS-to-proxy · IPv6 · UDP | 🔴 **refused** | Returned as `UNSUPPORTED` or failed closed rather than approximated |
 | macOS | ⚪ **scaffolding** | Never compiled |
 
@@ -213,9 +213,15 @@ leaks direct. Hysteresis stops it flapping.
 
 <img src="docs/screenshots/lockdown.png" width="880" alt="Lockdown panel with policy modes, DNS and IPv6 leak guards, and hysteresis settings">
 
-> 🔴 **Enforcement is still the stub firewall** — it logs exactly what it *would*
-> block and the panel states this plainly. Real blocking needs WFP plus
-> Administrator on Windows, or `pf` plus root on macOS.
+> 🟠 **The WFP filters are written but have never been installed.** Lockdown now
+> builds a real default-deny posture — a blanket block at
+> `ALE_AUTH_CONNECT_V4/V6`, with permits for loopback and each allowlisted
+> endpoint — in a **dynamic** WFP session, so every rule disappears the instant
+> the process exits, crashes or is killed. What is verified is the *refusal*
+> path: unelevated, `FwpmEngineOpen` is denied and lockdown reports
+> "Failed open — leaking" instead of claiming protection. Actually engaging
+> needs Administrator and cuts the machine's egress, so it is a
+> you-drive-it test. macOS still needs `pf` plus root.
 >
 > The leak policy is **latched when you press Start**. Change the mode while the
 > engine runs and the panel tells you it is not in force yet, rather than implying
@@ -343,7 +349,7 @@ cmake -S . -B build/werror -G Ninja -DPMX_WERROR=ON && cmake --build build/werro
 tools/test.ps1
 ```
 
-16 CTest suites, passing in **both Debug and Release**. They cover the protocol
+17 CTest suites, passing in **both Debug and Release**. They cover the protocol
 codecs byte by byte, a real SOCKS5 round trip over a socket, a genuine two-hop chain
 through two live proxy servers, the NAT table's fail-closed semantics, the lockdown
 state machine including engage-failure branches, profile sealing and migration,
@@ -428,7 +434,7 @@ src/core/             Portable C engine: rules, chains, proxies, checker,
                       UI-state and CSV export
 src/backend/          Swappable interception backends (stub / windows / macos)
 src/gui/              Dear ImGui front-end; one thin C++ GLFW/OpenGL shim
-tests/                16 CTest suites for the core
+tests/                17 CTest suites for the core
 docs/                 Architecture, build, roadmap, privacy, setup, releasing
 cmake/                Pinned dependency fetching + warning configuration
 tools/                build.ps1 / run.ps1 / test.ps1
@@ -437,8 +443,9 @@ tools/                build.ps1 / run.ps1 / test.ps1
 ## Roadmap
 
 Next, in order: **confirm the packet rewrite on an elevated run** and flip
-`caps.real`; **real WFP kill-switch enforcement**; IPv6 and UDP in the redirect path;
-health-driven failover; TLS for HTTPS proxies; then macOS via `pf` + `utun`.
+`caps.real`; **verify the WFP filters on an elevated run** (they are written but
+have never been installed); IPv6 and UDP in the redirect path; TLS for HTTPS
+proxies; then macOS via `pf` + `utun`.
 
 Full phase-by-phase state, including everything deliberately *not* done:
 [`docs/ROADMAP.md`](docs/ROADMAP.md).

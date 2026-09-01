@@ -20,14 +20,12 @@ static const char *mode_help(pmx_lockdown_mode m) {
                "may leave the machine; if the proxy is unreachable, everything "
                "else is blocked so nothing leaks direct.";
     case PMX_LOCKDOWN_FAIL_BACKUP:
-        /* Says what it DOES, not what the name suggests. Promoting a backup is
-         * not implemented (see pmx_lockdown.h), and a mode that claims a
-         * continuity it cannot deliver is exactly the kind of false protection
-         * this project treats as a defect. */
-        return "Intended to promote a backup proxy when the primary dies — NOT "
-               "IMPLEMENTED yet, so this currently behaves exactly like fail "
-               "closed: egress is blocked. Safe, but it will not keep you "
-               "connected. Pick fail closed unless you want the state label.";
+        return "If the primary proxy dies, keep running on a healthy "
+               "alternative: redundancy chains route around the dead one and "
+               "egress stays restricted to the allowlist the whole time. With "
+               "no healthy alternative left, this blocks exactly like fail "
+               "closed. Needs a second enabled proxy to have anything to fail "
+               "over to.";
     case PMX_LOCKDOWN_FAIL_OPEN:
         return "Explicitly leaky: if the proxy drops, traffic is allowed to go "
                "out directly. Convenient, not private. Use with intent.";
@@ -65,9 +63,12 @@ void panel_lockdown(gui_app *app) {
         igTextUnformatted(pmx_lockdown_state_str(es.lockdown_state), NULL);
         guix_pop_font();
         char sub[96];
+        const char *fwname = pmx_lockdown_firewall_name(ld);
         snprintf(sub, sizeof(sub), "%s  •  firewall: %s",
                  es.running ? "armed" : "disarmed (engine idle)",
-                 "stub (logs only)");
+                 (strcmp(fwname, "wfp") == 0)    ? "WFP (real)"
+                 : (strcmp(fwname, "stub") == 0) ? "stub (logs only)"
+                                                 : fwname);
         igPushStyleColor_Vec4(ImGuiCol_Text,
                               v4(t->text_dim[0], t->text_dim[1], t->text_dim[2], 1));
         igTextUnformatted(sub, NULL);
@@ -77,12 +78,35 @@ void panel_lockdown(gui_app *app) {
     }
     gui_vspace(12 * s);
 
-    gui_note(GUI_ICON_SHIELD,
-             "Enforcement backend is the stub firewall: it logs exactly what it "
-             "would block but does not touch the real firewall yet. Real "
-             "fail-closed blocking needs WFP + Administrator (Windows) or pf + "
-             "root (macOS).",
-             t->warn);
+    {
+        /* Say which enforcement is actually in play rather than assuming the
+         * stub: since the WFP backend landed, the honest warning depends on
+         * whether it loaded AND whether it could engage. */
+        const char *fwname = pmx_lockdown_firewall_name(ld);
+        if (strcmp(fwname, "stub") == 0) {
+            gui_note(GUI_ICON_SHIELD,
+                     "Enforcement backend is the stub firewall: it logs exactly "
+                     "what it would block but does not touch the real firewall. "
+                     "Build with PMX_ENABLE_WFP=ON for real fail-closed "
+                     "blocking on Windows.",
+                     t->warn);
+        } else if (es.lockdown_state == PMX_LD_FAILED_OPEN) {
+            gui_note(GUI_ICON_SHIELD,
+                     "NOT enforcing. The kill switch could not engage — on "
+                     "Windows that almost always means ProxiMight is not "
+                     "running as Administrator. Traffic is NOT being blocked; "
+                     "restart it elevated for real fail-closed protection.",
+                     t->danger);
+        } else {
+            gui_note(GUI_ICON_SHIELD,
+                     "Real enforcement uses WFP and needs Administrator. It "
+                     "installs a default-deny posture in a DYNAMIC session, so "
+                     "every rule disappears the moment ProxiMight exits, "
+                     "crashes or is killed — a kill switch can never outlive "
+                     "the app that made it. macOS still needs pf + root.",
+                     t->warn);
+        }
+    }
     gui_vspace(12 * s);
 
     if (gui_card_begin("##ldpolicy", 0)) {

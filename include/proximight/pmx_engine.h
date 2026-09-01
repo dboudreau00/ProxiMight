@@ -99,6 +99,28 @@ pmx_decision pmx_resolve_with_profile(const pmx_profile *pf,
                                       const pmx_conn_query *q);
 
 /*
+ * Which proxies the health watcher currently believes are DOWN.
+ *
+ * Resolution consults this so a REDUNDANCY chain -- a set of interchangeable
+ * alternatives rather than a path -- can route around a dead one instead of
+ * always taking hop 0. A SEQUENTIAL chain is unaffected: its hops are the
+ * protection the user asked for, and silently skipping one would under-proxy.
+ */
+typedef struct pmx_health_view {
+    const pmx_id *down; /* proxy ids considered unhealthy */
+    size_t down_count;
+} pmx_health_view;
+
+/* As above, but health-aware. `health` may be NULL, which means "no health
+ * information" and reproduces the pre-failover behaviour exactly. */
+pmx_decision pmx_resolve_with_profile_health(const pmx_profile *pf,
+                                             const pmx_conn_query *q,
+                                             const pmx_health_view *health);
+
+/* True if `id` appears in the view's down list (NULL view => never down). */
+bool pmx_health_is_down(const pmx_health_view *health, pmx_id id);
+
+/*
  * Thread-safe resolution for a flow, answered from the engine's snapshot of the
  * profile. Safe to call from any thread — this is what a redirection backend
  * uses to get an inline verdict. The snapshot is refreshed by pmx_engine_pump(),

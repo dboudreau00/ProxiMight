@@ -16,6 +16,19 @@ typedef struct flow_node {
     struct flow_node *next;
 } flow_node;
 
+/* How many proxies the health watcher tracks. Beyond this, extra proxies are
+ * simply never probed (and so never considered down) rather than displacing
+ * one that is — degrading to the pre-failover behaviour, not to a wrong one. */
+#define PMX_MAX_PROXY_HEALTH 64
+
+typedef struct pmx_proxy_health {
+    pmx_id id;
+    bool probed;   /* false until the first result arrives   */
+    bool healthy;  /* meaningless while !probed              */
+    int fails;     /* consecutive failures                   */
+    uint64_t at_ms;
+} pmx_proxy_health;
+
 struct pmx_engine {
     pmx_profile profile;
 
@@ -46,7 +59,25 @@ struct pmx_engine {
     pmx_engine_status status;
 
     uint64_t last_health_submit_ms;
-    pmx_id health_proxy_id;
+    pmx_id health_proxy_id; /* the PRIMARY path lockdown's verdict follows */
+
+    /* Per-proxy health, so failover has something to fail over TO.
+     *
+     * The watcher probes every enabled proxy in rotation rather than only the
+     * primary: knowing merely that the primary is down tells you to block, not
+     * where else to go. `down` is the subset handed to resolution, and is
+     * mirrored into the snapshot so the backend thread can read it without
+     * touching the live profile. */
+    pmx_proxy_health health[PMX_MAX_PROXY_HEALTH];
+    size_t health_count;
+    size_t health_cursor; /* round-robin position across enabled proxies */
+    pmx_id snap_down[PMX_MAX_PROXY_HEALTH];
+    size_t snap_down_count;
+    /* The published copy the backend thread reads, guarded by snap_mutex like
+     * the profile snapshot beside it. Kept separate from snap_down so the pump
+     * can rebuild that one without tearing what a decide() is mid-read. */
+    pmx_id snap_down_pub[PMX_MAX_PROXY_HEALTH];
+    size_t snap_down_pub_count;
 
     /* Last allowlist actually pushed to lockdown, so rebuild_allowlist() can run
      * every health tick (picking up profile edits) without re-applying — and on
@@ -255,6 +286,12 @@ void pmx_engine_destroy(pmx_engine *e) {
     pmx_mutex_destroy(e->inbox_mutex);
     pmx_mutex_destroy(e->snap_mutex);
     pmx_profile_free(&e->snap);
+    /* Proxy ids are only meaningful within one profile, so health verdicts
+     * about the outgoing profile's ids must not be applied to the incoming
+     * profile's proxies — that would hand a fresh proxy a stranger's "DOWN". */
+    e->health_count = 0;
+    e->health_cursor = 0;
+    e->snap_down_count = 0;
     pmx_profile_free(&e->profile);
     pmx_net_shutdown();
     free(e);
@@ -313,8 +350,26 @@ pmx_status pmx_engine_save_profile(pmx_engine *e, const char *path) {
 
 /* ---- resolution -------------------------------------------------------- */
 
+bool pmx_health_is_down(const pmx_health_view *health, pmx_id id) {
+    if (health == NULL || health->down == NULL || id == PMX_ID_NONE) {
+        return false;
+    }
+    for (size_t i = 0; i < health->down_count; i++) {
+        if (health->down[i] == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
 pmx_decision pmx_resolve_with_profile(const pmx_profile *pf,
                                       const pmx_conn_query *q) {
+    return pmx_resolve_with_profile_health(pf, q, NULL);
+}
+
+pmx_decision pmx_resolve_with_profile_health(const pmx_profile *pf,
+                                             const pmx_conn_query *q,
+                                             const pmx_health_view *health) {
     pmx_decision d;
     memset(&d, 0, sizeof(d));
     d.verdict = PMX_VERDICT_DIRECT;
@@ -363,24 +418,57 @@ pmx_decision pmx_resolve_with_profile(const pmx_profile *pf,
         } else if (chosen->target_kind == PMX_TARGET_CHAIN) {
             const pmx_chain *c = pmx_profile_find_chain_c(pf, chosen->target_id);
             if (c != NULL && c->enabled && c->hop_count > 0) {
-                d.via_hop_count = c->hop_count;
-                size_t n = 0;
-                for (size_t i = 0; i < c->hop_count && i < PMX_MAX_CHAIN_HOPS;
-                     i++) {
-                    const pmx_proxy *hp =
-                        pmx_profile_find_proxy_c(pf, c->hops[i]);
-                    if (hp == NULL || !hp->enabled) {
-                        n = 0; /* all or nothing — never under-proxy */
-                        break;
+                if (c->mode == PMX_CHAIN_REDUNDANCY) {
+                    /* A set of interchangeable alternatives, not a path: take
+                     * ONE hop, preferring the first the health watcher has not
+                     * marked down. That is the failover.
+                     *
+                     * If every alternative is down we still hand back the first
+                     * enabled one rather than nothing: the checker can be wrong
+                     * or stale, the connection attempt is the better evidence,
+                     * and it still goes through a proxy either way. Returning
+                     * zero hops here would fail the flow closed on the
+                     * checker's word alone. */
+                    const pmx_proxy *fallback = NULL;
+                    for (size_t i = 0; i < c->hop_count &&
+                                       i < PMX_MAX_CHAIN_HOPS;
+                         i++) {
+                        const pmx_proxy *hp =
+                            pmx_profile_find_proxy_c(pf, c->hops[i]);
+                        if (hp == NULL || !hp->enabled) {
+                            continue;
+                        }
+                        if (fallback == NULL) {
+                            fallback = hp;
+                        }
+                        if (!pmx_health_is_down(health, hp->id)) {
+                            fallback = hp;
+                            break;
+                        }
                     }
-                    d.via_chain[n++] = *hp;
-                }
-                d.via_count = n;
-                /* A redundancy chain is a set of alternatives, not a path, so
-                 * only its first reachable hop should be traversed. */
-                if (c->mode == PMX_CHAIN_REDUNDANCY && d.via_count > 1) {
-                    d.via_count = 1;
+                    if (fallback != NULL) {
+                        d.via_chain[0] = *fallback;
+                        d.via_count = 1;
+                    }
                     d.via_hop_count = 1;
+                } else {
+                    /* SEQUENTIAL: the hops ARE the protection asked for, so it
+                     * is all or nothing. Health is deliberately ignored —
+                     * skipping a sick hop would silently under-proxy. */
+                    d.via_hop_count = c->hop_count;
+                    size_t n = 0;
+                    for (size_t i = 0; i < c->hop_count &&
+                                       i < PMX_MAX_CHAIN_HOPS;
+                         i++) {
+                        const pmx_proxy *hp =
+                            pmx_profile_find_proxy_c(pf, c->hops[i]);
+                        if (hp == NULL || !hp->enabled) {
+                            n = 0; /* all or nothing — never under-proxy */
+                            break;
+                        }
+                        d.via_chain[n++] = *hp;
+                    }
+                    d.via_count = n;
                 }
             }
         }
@@ -393,7 +481,15 @@ pmx_decision pmx_resolve_with_profile(const pmx_profile *pf,
 }
 
 pmx_decision pmx_engine_resolve(pmx_engine *e, const pmx_conn_query *q) {
-    return pmx_resolve_with_profile(e ? &e->profile : NULL, q);
+    if (e == NULL) {
+        return pmx_resolve_with_profile(NULL, q);
+    }
+    /* Same health picture the backend sees, so the Connections log cannot
+     * disagree with the route actually taken. */
+    pmx_health_view hv;
+    hv.down = e->snap_down;
+    hv.down_count = e->snap_down_count;
+    return pmx_resolve_with_profile_health(&e->profile, q, &hv);
 }
 
 /* Publish the current profile so other threads can resolve against it. */
@@ -408,6 +504,11 @@ static void engine_refresh_snapshot(pmx_engine *e) {
      * and enforce that mixture until a later pump succeeded. Keeping the
      * previous CONSISTENT snapshot is the safe failure. */
     pmx_status cst = pmx_profile_copy(&e->snap, &e->profile);
+    /* Publish the health picture alongside the rules it will be resolved with,
+     * so a backend never mixes a new down-list with an old rule set. */
+    memcpy(e->snap_down_pub, e->snap_down,
+           e->snap_down_count * sizeof(e->snap_down[0]));
+    e->snap_down_pub_count = e->snap_down_count;
     pmx_mutex_unlock(e->snap_mutex);
     if (cst != PMX_OK) {
         PMX_LOGE("Could not publish a rule snapshot (%s); still enforcing the "
@@ -436,7 +537,10 @@ void pmx_engine_decide(pmx_engine *e, const pmx_flow *flow, pmx_decision *out) {
     q.port = flow->dst_port;
 
     pmx_mutex_lock(e->snap_mutex);
-    *out = pmx_resolve_with_profile(&e->snap, &q);
+    pmx_health_view hv;
+    hv.down = e->snap_down_pub;
+    hv.down_count = e->snap_down_pub_count;
+    *out = pmx_resolve_with_profile_health(&e->snap, &q, &hv);
     pmx_mutex_unlock(e->snap_mutex);
 }
 
@@ -502,6 +606,109 @@ void pmx_engine_clear_events(pmx_engine *e) {
 }
 
 /* ---- lifecycle: start/stop/pump --------------------------------------- */
+
+/* ---- per-proxy health (the substrate failover runs on) ------------------ */
+
+/* Find (or create) the health record for a proxy. NULL when the table is full;
+ * the caller then simply does not track that proxy. */
+static pmx_proxy_health *health_slot(pmx_engine *e, pmx_id id) {
+    for (size_t i = 0; i < e->health_count; i++) {
+        if (e->health[i].id == id) {
+            return &e->health[i];
+        }
+    }
+    if (e->health_count >= PMX_MAX_PROXY_HEALTH) {
+        return NULL;
+    }
+    pmx_proxy_health *h = &e->health[e->health_count++];
+    memset(h, 0, sizeof(*h));
+    h->id = id;
+    /* Start OPTIMISTIC. calloc would leave healthy=false, and since a single
+     * failed probe sets probed=true the proxy would be declared DOWN on its
+     * very first failure — no hysteresis at all, however high
+     * failures_before_trip was set. */
+    h->healthy = true;
+    return h;
+}
+
+/* Record one probe result. `trip` is failures_before_trip, so a proxy is only
+ * declared down on the same hysteresis the kill switch uses — a single dropped
+ * probe should not reroute every redundancy chain. */
+static void health_record(pmx_engine *e, pmx_id id, bool ok, int trip) {
+    pmx_proxy_health *h = health_slot(e, id);
+    if (h == NULL) {
+        return;
+    }
+    if (trip < 1) {
+        trip = 1;
+    }
+    bool was_down = h->probed && !h->healthy;
+    if (ok) {
+        h->fails = 0;
+        h->healthy = true;
+    } else {
+        h->fails++;
+        if (h->fails >= trip) {
+            h->healthy = false;
+        }
+    }
+    h->probed = true;
+    h->at_ms = pmx_now_ms();
+    bool now_down = !h->healthy;
+    if (was_down != now_down) {
+        PMX_LOGW("[failover] proxy id %llu is now %s",
+                 (unsigned long long)id, now_down ? "DOWN" : "UP");
+    }
+}
+
+/* True once we have actually probed the proxy and it failed. An unprobed proxy
+ * is never "down": failing over to nowhere on the strength of no evidence
+ * would be worse than trying it. */
+static bool health_probed(const pmx_engine *e, pmx_id id) {
+    for (size_t i = 0; i < e->health_count; i++) {
+        if (e->health[i].id == id) {
+            return e->health[i].probed;
+        }
+    }
+    return false;
+}
+
+static bool health_is_down(const pmx_engine *e, pmx_id id) {
+    for (size_t i = 0; i < e->health_count; i++) {
+        if (e->health[i].id == id) {
+            return e->health[i].probed && !e->health[i].healthy;
+        }
+    }
+    return false;
+}
+
+/* Rebuild the down-list handed to resolution, and report whether any enabled
+ * proxy OTHER than the primary is currently usable — the "is there a backup"
+ * question PMX_LOCKDOWN_FAIL_BACKUP turns on. */
+static bool health_refresh_down_list(pmx_engine *e) {
+    size_t n = 0;
+    bool backup = false;
+    for (size_t i = 0; i < e->profile.proxy_count; i++) {
+        const pmx_proxy *p = &e->profile.proxies[i];
+        if (!p->enabled) {
+            continue;
+        }
+        if (health_is_down(e, p->id)) {
+            if (n < PMX_MAX_PROXY_HEALTH) {
+                e->snap_down[n++] = p->id;
+            }
+        } else if (p->id != e->health_proxy_id && health_probed(e, p->id)) {
+            /* Enabled, not the primary, and actually OBSERVED up. An unprobed
+             * proxy must NOT count: reporting "failing over to a healthy
+             * alternative" on the strength of a proxy nobody has ever contacted
+             * is the same class of false assurance as claiming to block while
+             * not blocking. Until it is probed, FAIL_BACKUP blocks. */
+            backup = true;
+        }
+    }
+    e->snap_down_count = n;
+    return backup;
+}
 
 /* Recompute the firewall allowlist and pick the proxy the health watcher probes.
  *
@@ -679,13 +886,60 @@ void pmx_engine_pump(pmx_engine *e) {
         int interval = e->profile.lockdown.health_interval_ms > 0
                            ? e->profile.lockdown.health_interval_ms
                            : 4000;
+        /* The rotation probes one proxy per tick, so with N enabled proxies the
+         * PRIMARY — the only one that drives lockdown's trip/restore hysteresis
+         * — would only be sampled every N ticks. That silently divides the kill
+         * switch's reaction time by N: failures_before_trip=2 with four proxies
+         * would take 8 intervals to trip instead of 2. Tick N times faster so
+         * every proxy, primary included, is still sampled once per
+         * health_interval_ms and lockdown's timing is exactly what it was.
+         *
+         * Floored so a large proxy list cannot turn the watcher into a busy
+         * loop against the network. */
+        size_t enabled_n = 0;
+        for (size_t i = 0; i < e->profile.proxy_count; i++) {
+            if (e->profile.proxies[i].enabled) {
+                enabled_n++;
+            }
+        }
+        if (enabled_n > 1) {
+            interval = (int)((size_t)interval / enabled_n);
+            if (interval < 250) {
+                interval = 250;
+            }
+        }
         if (now - e->last_health_submit_ms >= (uint64_t)interval &&
             pmx_checker_pending(e->health_check) == 0) {
             /* Pick up profile edits made since Start: a VPN that needs
              * allowlisting, or a change to which proxy we should be probing. */
             rebuild_allowlist(e);
-            const pmx_proxy *hp =
-                pmx_profile_find_proxy(&e->profile, e->health_proxy_id);
+            /* Probe every ENABLED proxy in rotation, not just the primary.
+             * Failover needs to know which alternatives are alive, and that
+             * cannot be inferred from the primary's health alone. The primary
+             * still gets probed on its turn like any other, so lockdown's own
+             * verdict is unchanged in the single-proxy case. */
+            const pmx_proxy *hp = NULL;
+            /* rebuild_allowlist may have changed which proxies are enabled. */
+            size_t enabled = 0;
+            for (size_t i = 0; i < e->profile.proxy_count; i++) {
+                if (e->profile.proxies[i].enabled) {
+                    enabled++;
+                }
+            }
+            if (enabled > 0) {
+                size_t seen = 0;
+                for (size_t i = 0; i < e->profile.proxy_count; i++) {
+                    if (!e->profile.proxies[i].enabled) {
+                        continue;
+                    }
+                    if (seen == (e->health_cursor % enabled)) {
+                        hp = &e->profile.proxies[i];
+                        break;
+                    }
+                    seen++;
+                }
+                e->health_cursor++;
+            }
             e->last_health_submit_ms = now;
             if (hp != NULL) {
                 pmx_checker_submit(e->health_check, hp);
@@ -706,8 +960,21 @@ void pmx_engine_pump(pmx_engine *e) {
         pmx_check_result r;
         while (pmx_checker_poll(e->health_check, &r)) {
             bool healthy = (r.status == PMX_OK);
-            bool changed = false;
-            pmx_lockdown_on_health(e->lockdown, healthy, &changed);
+            /* Every result updates that proxy's own health... */
+            health_record(e, r.proxy_id, healthy,
+                          e->profile.lockdown.failures_before_trip);
+            /* ...and the resulting picture decides whether a backup exists. */
+            bool backup = health_refresh_down_list(e);
+            pmx_lockdown_set_backup_available(e->lockdown, backup);
+
+            /* ...but only the PRIMARY drives lockdown's trip/restore
+             * hysteresis. Feeding it every proxy's result would let a healthy
+             * secondary keep resetting the failure count while the path the
+             * user actually routes through was down. */
+            if (r.proxy_id == e->health_proxy_id) {
+                bool changed = false;
+                pmx_lockdown_on_health(e->lockdown, healthy, &changed);
+            }
         }
     }
 
