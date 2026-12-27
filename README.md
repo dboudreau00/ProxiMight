@@ -8,6 +8,9 @@
 Force any app's traffic through the SOCKS/HTTP proxies **you** choose — decided by
 rules you write, per profile — behind a kill-switch designed to fail closed.
 
+**Prototype:** proxy redirection and the kill switch are written but have not been verified
+on live traffic. Blocking and the proxy clients have. See [What's real, precisely](#whats-real-precisely).
+
 *C11 core. Dear ImGui front-end. Chain-link by design.*
 
 [![version](https://img.shields.io/badge/version-2.1.0-blue)](CHANGELOG.md)
