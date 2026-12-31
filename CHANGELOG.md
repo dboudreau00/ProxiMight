@@ -11,6 +11,15 @@ Format after [Keep a Changelog](https://keepachangelog.com/), versions after
   small one without the driver stays, for PCs whose security software objects to it.
 - The source of WinDivert 2.2.2 beside the downloads, as its licence asks.
 
+### Fixed
+
+- With *Only through proxies* and *Block IPv6 egress*, which is the default, programs
+  could no longer reach their proxy for IPv6 addresses after about a minute. The kill
+  switch also dropped the messages with which Windows finds its router. Nothing leaked.
+- The protection for the moment when ProxiMight is killed was sometimes weaker in the
+  window than in the tests: more than the one to three packets could go out direct.
+- Times in the list of connections could jump back and forth by a second.
+
 ## [3.0.0] - 2026-12-30
 
 3.0.0 is the first version that was run against real traffic, in an isolated lab.
