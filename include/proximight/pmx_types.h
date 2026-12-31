@@ -36,7 +36,10 @@
 #define PMX_MAX_USER 128     /* proxy username                               */
 #define PMX_MAX_PASS 256     /* proxy password (kept out of logs)            */
 #define PMX_MAX_PATH 1024    /* filesystem path                              */
-#define PMX_MAX_PATTERN 512  /* app/host match pattern (';'-separated globs) */
+#define PMX_MAX_APP 768      /* a file name: 255 characters, 3 bytes each    */
+#define PMX_MAX_PATTERN 512  /* host match pattern (';'-separated globs)     */
+/* Application patterns can be lists of full paths, each up to PMX_MAX_PATH. */
+#define PMX_MAX_APP_PATTERN 4096
 #define PMX_MAX_PORTSPEC 128 /* port spec, e.g. "80,443,8000-8080"           */
 #define PMX_MAX_MSG 192      /* short status/result message                  */
 #define PMX_MAX_IP 64        /* textual IP (v4/v6)                           */
@@ -49,6 +52,13 @@ typedef uint64_t pmx_id; /* stable object id; 0 == PMX_ID_NONE == invalid    */
 
 /* Number of elements in a fixed C array. */
 #define PMX_ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
+
+/* The host names one address goes by, the one looked up last first. */
+#define PMX_MAX_NAMES 8
+typedef struct pmx_name_list {
+    size_t count;
+    char name[PMX_MAX_NAMES][PMX_MAX_HOST];
+} pmx_name_list;
 
 /* Safe bounded string copy: always NUL-terminates, never overflows `dst`. */
 static inline void pmx_strlcpy(char *dst, const char *src, size_t dst_size) {

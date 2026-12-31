@@ -28,6 +28,20 @@ void pmx_backend_config_defaults(pmx_backend_config *cfg) {
     cfg->block_when_cannot_proxy = true; /* fail closed by default */
 }
 
+const char *pmx_outcome_str(pmx_outcome o) {
+    switch (o) {
+    case PMX_OUTCOME_NONE:     return "";
+    case PMX_OUTCOME_PENDING:  return "Connecting";
+    case PMX_OUTCOME_ALLOWED:  return "Direct";
+    case PMX_OUTCOME_BLOCKED:  return "Blocked";
+    case PMX_OUTCOME_TUNNELED: return "Tunneled";
+    case PMX_OUTCOME_FAILED:   return "Failed";
+    case PMX_OUTCOME_LEAKED:   return "Leaked direct";
+    case PMX_OUTCOME__COUNT:   break;
+    }
+    return "?";
+}
+
 const char *pmx_verdict_str(pmx_verdict v) {
     switch (v) {
     case PMX_VERDICT_DIRECT: return "Direct";
@@ -36,6 +50,24 @@ const char *pmx_verdict_str(pmx_verdict v) {
     case PMX_VERDICT__COUNT:  break;
     }
     return "?";
+}
+
+void pmx_flow_set_decision(pmx_flow *flow, const pmx_decision *d) {
+    if (flow == NULL || d == NULL) {
+        return;
+    }
+    flow->decided = true;
+    flow->verdict = d->verdict;
+    pmx_strlcpy(flow->via_label, d->via_label, sizeof(flow->via_label));
+    pmx_strlcpy(flow->rule_name, d->rule_name, sizeof(flow->rule_name));
+    if (d->host[0] != '\0') {
+        pmx_strlcpy(flow->dst_host, d->host, sizeof(flow->dst_host));
+    }
+    flow->names = NULL;
+}
+
+const char *pmx_flow_destination(const pmx_flow *flow) {
+    return flow != NULL ? flow->dst_ip : "";
 }
 
 /* ---- demo flow source -------------------------------------------------- */
@@ -91,6 +123,15 @@ static void demo_worker(void *arg) {
         pmx_strlcpy(f.dst_host,
                     kHosts[(i * 3 + 1) % (sizeof(kHosts) / sizeof(kHosts[0]))],
                     sizeof(f.dst_host));
+        /* Names get an address from the documentation range (RFC 5737). */
+        if (f.dst_host[0] >= '0' && f.dst_host[0] <= '9') {
+            pmx_strlcpy(f.dst_ip, f.dst_host, sizeof(f.dst_ip));
+        } else if (strcmp(f.dst_host, "localhost") == 0) {
+            pmx_strlcpy(f.dst_ip, "127.0.0.1", sizeof(f.dst_ip));
+        } else {
+            snprintf(f.dst_ip, sizeof(f.dst_ip), "203.0.113.%u",
+                     (unsigned)((i * 3 + 1) % (sizeof(kHosts) / sizeof(kHosts[0]))) + 1);
+        }
         f.dst_port = kPorts[i % (sizeof(kPorts) / sizeof(kPorts[0]))];
         f.pid = (uint32_t)(1000 + (i % 50));
         f.udp = (f.dst_port == 53);
@@ -199,6 +240,7 @@ pmx_backend *pmx_backend_stub_create(void) {
     im->interval_ms = 1500;
     b->name = "stub";
     b->impl = im;
+    b->caps.simulated = true;
     b->caps.per_app = false;
     b->caps.can_block = false;
     b->caps.killswitch = false;
@@ -232,3 +274,11 @@ pmx_backend *pmx_backend_platform_create(void) {
     return pmx_backend_stub_create();
 #endif
 }
+
+/* Windows answers this in backend/windows/pmx_windivert_load.c. */
+#if !defined(PMX_PLATFORM_WINDOWS)
+pmx_platform_state pmx_backend_platform_probe(char *detail, size_t detail_size) {
+    pmx_strlcpy(detail, "Real traffic is not available in this build.", detail_size);
+    return PMX_PLATFORM_UNSUPPORTED;
+}
+#endif
