@@ -125,7 +125,7 @@ There is a dark and a light theme.
 
 <img src="docs/screenshots/dashboard-light.png" width="880" alt="The dashboard in the light theme">
 
-<sub>The pictures show the 3.0.0 program: connections, lockdown and checker with real traffic in the lab, the others
+<sub>The pictures show version 3.0.0: connections, lockdown and checker with real traffic in the lab, the others
 with sample data.</sub>
 
 ## What was tested
@@ -143,7 +143,8 @@ the other, which wrote down who connected and recorded the packets.
 | 100 connections at once | All answered, all through the proxy |
 | 200 MB download | 184 to 301 MB/s through a proxy, 222 to 334 direct, 413 to 870 without ProxiMight |
 
-All 318 checks passed on the code of 3.0.0. [What exactly, and what not](docs/PRIVACY-SECURITY.md#what-was-tested).
+All 319 checks passed on the code of 3.0.1. On a second, slower machine one of them failed: under extreme load it lost more
+datagrams than allowed, but none went the wrong way. [What exactly, and what not](docs/PRIVACY-SECURITY.md#what-was-tested).
 
 The [lab scripts](tests/live/README.md) are in the repository, so you can repeat it. No outside party has audited
 ProxiMight. If a leak would put you in danger, do not rely on it alone.

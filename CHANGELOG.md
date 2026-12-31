@@ -16,8 +16,8 @@ Format after [Keep a Changelog](https://keepachangelog.com/), versions after
 - With *Only through proxies* and *Block IPv6 egress*, which is the default, programs
   could no longer reach their proxy for IPv6 addresses after about a minute. The kill
   switch also dropped the messages with which Windows finds its router. Nothing leaked.
-- The protection for the moment when ProxiMight is killed was sometimes weaker in the
-  window than in the tests: more than the one to three packets could go out direct.
+- When ProxiMight was killed, more than one to three packets could go out direct, up to
+  64 KB, depending on the order in which Windows closed its handles.
 - Times in the list of connections could jump back and forth by a second.
 
 ## [3.0.0] - 2026-12-30
