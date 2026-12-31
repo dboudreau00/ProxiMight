@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.24)
 # The one place the version is written. pmx_version.h and the Windows version
 # resource are generated from it; tests/test_version.c checks the built program.
 project(ProxiMight
-  VERSION 3.0.0
+  VERSION 3.0.1
   DESCRIPTION "Per-application proxifier for Windows"
   LANGUAGES C CXX
 )

@@ -253,6 +253,12 @@ static wchar_t g_driver[PMX_WD_PATH]; /* set before the library is loaded */
 
 const wchar_t *pmx_wd_driver_path(void) { return g_driver; }
 
+static HANDLE copy_handle(HANDLE h) {
+    HANDLE copy = NULL;
+    const HANDLE self = GetCurrentProcess();
+    return DuplicateHandle(self, h, self, &copy, 0, FALSE, DUPLICATE_SAME_ACCESS) ? copy : NULL;
+}
+
 const pmx_wd_api *pmx_wd_load(pmx_platform_state *state, char *detail,
                               size_t size) {
     static SRWLOCK lock = SRWLOCK_INIT;
@@ -288,6 +294,7 @@ const pmx_wd_api *pmx_wd_load(pmx_platform_state *state, char *detail,
                 WD_GET(get_param, "WinDivertGetParam");
 #undef WD_GET
             }
+            api.copy = copy_handle;
             loaded = dll != NULL && api.open && api.recv_ex && api.send_ex &&
                      api.shutdown && api.close && api.set_param && api.get_param;
             if (!loaded) {

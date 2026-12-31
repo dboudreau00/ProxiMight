@@ -21,10 +21,12 @@ Unit tests cover the parts that need no driver. Interception and the kill switch
 were tested in an isolated lab, with the far side recording who connected
 ([how](../tests/live/README.md)).
 
-On Windows 11 (build 22621) in a virtual machine, with the code of 3.0.0, all of these
-checks passed: 112 for interception, 206 for the kill switch. "On the wire" means in a
-recording of every packet the PC sent, and each such recording also has a program that
-is allowed out, to show that the recording works.
+On Windows 11 (build 22621) in virtual machines, with the code of 3.0.1: 113 checks for
+interception, 206 for the kill switch. All of them passed on one machine. On a slower one
+a single check for interception failed. It is about datagrams that are lost, not about any
+that went out wrongly, see the table. "On the wire" means in a recording of every packet
+the PC sent, and each such recording also has a program that is allowed out, to show that
+the recording works.
 
 | Tested | Seen |
 |---|---|
@@ -34,17 +36,17 @@ is allowed out, to show that the recording works.
 | The proxy does not answer | the connection fails; 0 packets went direct |
 | Interception ends by itself during transfers, in three ways | 0 packets went direct until the new start |
 | Stop during 5 transfers | 0 packets of them went direct |
-| ProxiMight killed during 5 transfers | 3 packets (1717 bytes) of them went direct, 1 in another run; after that the PC is open, as without ProxiMight |
-| Four programs with different rules take turns on the same ports, 25,600 turns, also under load | 0 packets of the blocked or proxied ones; 8 datagrams of the allowed ones were dropped |
+| ProxiMight killed during 5 transfers, 10 times | 2 or 3 packets (1972 bytes at most) of them went direct each time; after that the PC is open, as without ProxiMight |
+| Four programs with different rules take turns on the same ports, 25,600 turns, also under load | 0 packets of the blocked or proxied ones. Of the 12,736 datagrams of the allowed ones 24 were dropped, on the slower machine 861, nearly all while another program opened and closed sockets without a pause. The check accepts a tenth |
 | The same for 921,600 turns | 0 packets; one of 115,200 proxied connections was refused, because the relay had reached its limit |
 | 600 programs that connect and end at once | 0 packets |
 | Kill switch: TCP, UDP, ping, IPv6, DNS, broadcast, raw packets and tunnels, before, during and after | only the allowed proxies on the wire; connections that were open go silent |
 | Kill switch while the proxy dies and comes back | new connections use the backup; nothing direct at any moment |
 | Kill switch: adapter off and on, new address, new DNS server, DHCP | never open |
-| Another administrator deletes its filters, 20 times | back after 1.7 ms on average, 3.5 at most; 0 of 64 connections made in between got an answer |
+| Another administrator deletes its filters, 20 times | back after 0.6 to 1.7 ms on average, 4.5 at most; none of the connections made in between got an answer |
 | ProxiMight killed while the kill switch blocks | network back after 16 ms |
 | 100 connections at once | all answered, all through the proxy |
-| Speed of a 200 MB download | 184 MB/s proxied, 222 direct, 413 without ProxiMight; on a quieter PC 301, 334 and 870 |
+| Speed of a 200 MB download | 184 to 301 MB/s proxied, 222 to 334 direct, 413 to 870 without ProxiMight |
 
 Not tested: Windows 10, memory integrity, Wi-Fi and other real network hardware, other
 security software than Microsoft Defender with old signatures, and a real OpenVPN or
@@ -104,6 +106,11 @@ end. Restart the program to be sure. UDP is judged from the next datagram on.
 until you press *Start again* or *Stop*. With the kill switch on *Direct when a proxy
 fails*, connections go out direct instead.
 
+**If ProxiMight is killed**, connections that went through a proxy are not closed with it.
+The programs do not notice, and the next thing one of them sends on such a connection goes
+to the real server directly, from your own address, until that server ends it. *Stop* closes
+them first. Kill ProxiMight only when *Stop* does not work, and close the programs too.
+
 **Before Start and after Stop** nothing is intercepted or blocked. ProxiMight does
 not run as a service, so nothing is protected while Windows starts.
 
@@ -124,8 +131,11 @@ A shared folder, a remote desktop or a game host on this PC cannot be reached th
   broadcast to port 67 that every device on the local network can read;
 - port 53 of the DNS servers Windows is set to, unless *Block DNS lookups by other
   programs* is on;
-- with *Block IPv6 egress* off: neighbour discovery, multicast listener reports and
-  DHCPv6 on the local network, without which IPv6 does not work.
+- the two messages with which IPv6 finds its neighbours on the local network, as ARP does
+  for IPv4. Without them Windows gives up its router after a minute, and connections over
+  IPv6 no longer reach ProxiMight at all;
+- with *Block IPv6 egress* off also router requests, multicast listener reports and DHCPv6
+  on the local network, without which IPv6 does not work for long.
 
 ProxiMight itself may also use the DNS servers when other programs may not. While
 connections are redirected, Windows names the sender of its questions "System", so the

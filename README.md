@@ -33,23 +33,23 @@ The program does not notice.
 
 ## Get started
 
-1. Download the zip from the [latest release](https://github.com/dboudreau00/ProxiMight/releases/latest), unpack it
-   into a folder of its own and run `proximight.exe`. There is nothing to install.
+1. Download the zip whose name ends in **`with-driver`** from the
+   [latest release](https://github.com/dboudreau00/ProxiMight/releases/latest), unpack it into a folder of its own and
+   run `proximight.exe`. There is nothing to install.
 
    It opens in **Simulation**. Rules, chains and the kill switch run on made-up connections and your traffic is not
    touched, so you can look around first.
 
-2. For real traffic, fetch the driver. In PowerShell, in that folder:
-
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\get-windivert.ps1
-   ```
-
-   ProxiMight uses [WinDivert](https://github.com/basil00/WinDivert), a signed driver from another project. It is
-   not in the download. The script gets the official release and checks it before it copies anything.
-
-3. Add your proxy, drop a program on the window, and switch from **Simulation** to **Real traffic**. ProxiMight
+2. Add your proxy, drop a program on the window, and switch from **Simulation** to **Real traffic**. ProxiMight
    offers to restart as administrator, which the driver needs.
+
+The driver is [WinDivert](https://github.com/basil00/WinDivert), a signed one from another project. Some security
+software objects to it. Then take the other zip, which does not have it, and fetch the driver when you want real
+traffic. The script checks the official release before it copies anything:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\get-windivert.ps1
+```
 
 The [setup guide](docs/SETUP-WINDIVERT.md) has a first test with one program, and what to do when something is refused.
 
@@ -125,7 +125,7 @@ There is a dark and a light theme.
 
 <img src="docs/screenshots/dashboard-light.png" width="880" alt="The dashboard in the light theme">
 
-<sub>The pictures show the 3.0.0 program: connections, lockdown and checker with real traffic in the lab, the others
+<sub>The pictures show version 3.0.0: connections, lockdown and checker with real traffic in the lab, the others
 with sample data.</sub>
 
 ## What was tested
@@ -143,7 +143,8 @@ the other, which wrote down who connected and recorded the packets.
 | 100 connections at once | All answered, all through the proxy |
 | 200 MB download | 184 to 301 MB/s through a proxy, 222 to 334 direct, 413 to 870 without ProxiMight |
 
-All 318 checks passed on the code of 3.0.0. [What exactly, and what not](docs/PRIVACY-SECURITY.md#what-was-tested).
+All 319 checks passed on the code of 3.0.1. On a second, slower machine one of them failed: under extreme load it lost more
+datagrams than allowed, but none went the wrong way. [What exactly, and what not](docs/PRIVACY-SECURITY.md#what-was-tested).
 
 The [lab scripts](tests/live/README.md) are in the repository, so you can repeat it. No outside party has audited
 ProxiMight. If a leak would put you in danger, do not rely on it alone.
@@ -189,4 +190,5 @@ needed to build. [Building](docs/BUILD.md) has presets, options and the command 
 
 ## License
 
-[MIT](LICENSE). WinDivert (LGPLv3 or GPLv2) is a separate program that you download yourself.
+[MIT](LICENSE). WinDivert is a separate work by basil under the LGPLv3 or GPLv2. The download with the driver has its
+official files, unchanged, and its source is beside every release.

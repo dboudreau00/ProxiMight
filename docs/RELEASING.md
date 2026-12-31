@@ -2,10 +2,9 @@
 
 ## Rules
 
-- **WinDivert is never in a release.** It is somebody else's kernel driver, under
-  LGPLv3 or GPLv2. Shipping it would make this project its distributor and take
-  away the user's chance to get it from the source. `get-windivert.ps1` fetches
-  the official files and checks them.
+- **WinDivert is in one download only**, the one whose name says so. Its files are the
+  official ones, unchanged: a changed driver loses its signature. Its licence text goes
+  with it, and its source is attached to the same release. Never commit its files.
 - **Claim only what was seen.** "Works" in the README, the changelog or the
   release text means: observed in the [live lab](../tests/live/README.md) with a
   negative control. Anything else is described as untested.
@@ -45,15 +44,18 @@ killed halfway, `subst P: /D` releases the letter.
 
 It writes to `dist/`:
 
+- `ProxiMight-<version>-windows-x64-with-driver.zip`
 - `ProxiMight-<version>-windows-x64.zip`
 - `ProxiMight-<version>-windows-x64-symbols.zip`
+- `WinDivert-2.2.2-source.zip`
 - `SHA256SUMS.txt`
 
 The same commit, drive letter and tools give the same `proximight.exe`. The zip itself
 can differ between Windows PowerShell and PowerShell 7, which compress
 differently.
 
-Unpack the zip on a Windows that has no Visual Studio and start the program once.
+Unpack both zips on a Windows that has no Visual Studio, start the program from each, and
+start real traffic from the one with the driver.
 
 ## Publish
 
@@ -63,7 +65,7 @@ git push origin v<version>
 ```
 
 Create the GitHub release from the tag, use the changelog entry as its text, and
-attach the three files. The program is not code-signed, so say in the release
+attach all the files. The program is not code-signed, so say in the release
 text that SmartScreen can warn.
 
 ## After

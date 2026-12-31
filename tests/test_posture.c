@@ -309,7 +309,17 @@ static void test_holes(void) {
     CHECK(gets_out(&p, "255.255.255.255", PMX_PROTO_UDP, 67, false));
     CHECK(!gets_out(&p, "255.255.255.255", PMX_PROTO_UDP, 137, false));
     CHECK(!gets_out(&p, "fd77::9", PMX_PROTO_TCP, 1080, true));
-    CHECK(!gets_out(&p, "ff02::1:ff00:1", PMX_PROTO_ICMPV6, 135, false));
+    /* IPv6 is blocked, but Windows still finds its neighbours, or it would give up the
+     * router and never send what the redirect takes to a proxy. */
+    CHECK(gets_out(&p, "ff02::1:ff00:1", PMX_PROTO_ICMPV6, 135, false));
+    CHECK(gets_out(&p, "fd77::1", PMX_PROTO_ICMPV6, 135, false));
+    CHECK(gets_out(&p, "fe80::1", PMX_PROTO_ICMPV6, 136, false));
+    CHECK(!gets_out(&p, "2001:db8:113::10", PMX_PROTO_ICMPV6, 135, false)); /* beyond the link */
+    CHECK(!gets_out(&p, "ff05::2", PMX_PROTO_ICMPV6, 135, false));
+    CHECK(!gets_out(&p, "ff02::2", PMX_PROTO_ICMPV6, 133, false));
+    CHECK(!gets_out(&p, "ff02::16", PMX_PROTO_ICMPV6, 143, false));
+    CHECK(!gets_out(&p, "fd77::1", PMX_PROTO_ICMPV6, 128, false));
+    CHECK(!gets_out(&p, "ff02::1:2", PMX_PROTO_UDP, 547, false));
     CHECK(!gets_out(&p, "fd77::53", PMX_PROTO_UDP, 53, false));
     CHECK(gets_out(&p, "::1", PMX_PROTO_TCP, 1, false));
     CHECK(gets_out(&p, "10.77.0.51", PMX_PROTO_TCP, 445, false));

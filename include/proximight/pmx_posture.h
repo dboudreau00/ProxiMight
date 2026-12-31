@@ -27,9 +27,13 @@
  *             uses, or a program could have the real System send for it.
  *   DHCP      UDP 67 to the DHCP servers and to 255.255.255.255. Without it the
  *             machine loses its address when the lease ends.
- *   ND        only when IPv6 is allowed: neighbour discovery, multicast listener
- *             reports, and DHCPv6 to its own multicast address, on the local
- *             link. IPv6 does not work at all without them.
+ *   ND        neighbour solicitation and advertisement on the local link, what ARP
+ *             is for IPv4. Also when IPv6 is blocked: Windows gives its router up
+ *             after a minute without an answer, and then sends nothing over IPv6
+ *             any more that the redirect could take to a proxy.
+ *             Only when IPv6 is allowed: router solicitation, multicast listener
+ *             reports, and DHCPv6 to its own multicast address. IPv6 does not
+ *             work for long without them.
  */
 #ifndef PROXIMIGHT_PMX_POSTURE_H
 #define PROXIMIGHT_PMX_POSTURE_H

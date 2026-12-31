@@ -331,7 +331,7 @@ static void event_details(gui_app *app) {
     if (gui_icon_button("##close", GUI_ICON_CROSS, "Close details", GUI_BTN_GHOST))
         app->sel_event_valid = false;
 
-    const float foot = 78 * s;
+    const float foot = (w > 420 * s ? 44 : 78) * s; /* the buttons, in one row or in two */
     float h;
     guix_content_avail(NULL, &h);
     igBeginChild_Str("##facts", v2(0, h > foot + 60 * s ? h - foot : 0),

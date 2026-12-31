@@ -11,6 +11,7 @@
  *            [--verify-first] [--block-dns] [--check host:port] [--seconds n] [--stop-file f] [--cycles n]
  *            [--vpn host:port/udp|tcp] [--break how --break-file f] [--again-file f]
  *            [--phase name] [--slow-lookups ms] [--report-reads n] [--timing]
+ *            [--scramble-handles n]
  *            [--probe] [--verbose]
  *   pmx_live --replay-original 203.0.113.10 [--seconds n]
  *
@@ -22,6 +23,9 @@
  * "socket" shut a driver handle down behind the backend's back, "net-fails" makes every
  * read of the packets fail, "pump-killed" ends the thread that reads them. When
  * --again-file appears the engine is started again, as the window's button does.
+ *
+ * --scramble-handles lets go of n handles before Start, so that the numbers of the next
+ * ones come in any order, as in a program with a window.
  *
  * --slow-lookups delays every third answer to the question which program a process is,
  * by up to that time, and one in a hundred by ten times as much. --report-reads is how
@@ -574,6 +578,19 @@ static int replay_original(const char *ip, int seconds) {
     return 0;
 }
 
+static void scramble_handles(size_t n) {
+    HANDLE *h = (HANDLE *)calloc(n + 1, sizeof(*h));
+    for (size_t i = 0; h != NULL && i < n; i++) h[i] = CreateEventW(NULL, FALSE, FALSE, NULL);
+    srand((unsigned)GetTickCount());
+    for (size_t i = 0; h != NULL && i < n; i++) {
+        const size_t j = i + (size_t)rand() % (n - i);
+        HANDLE t = h[j];
+        h[j] = h[i];
+        CloseHandle(t);
+    }
+    free(h);
+}
+
 int main(int argc, char **argv) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32); /* as the program itself */
     setvbuf(stdout, NULL, _IOFBF, 1u << 18);
@@ -654,6 +671,8 @@ int main(int argc, char **argv) {
             phase = v;
         } else if (strcmp(a, "--break") == 0) {
             breaking = v;
+        } else if (strcmp(a, "--scramble-handles") == 0) {
+            scramble_handles((size_t)atoi(v));
         } else if (strcmp(a, "--slow-lookups") == 0) {
             g_slow_ms = atoi(v);
         } else if (strcmp(a, "--report-reads") == 0) {

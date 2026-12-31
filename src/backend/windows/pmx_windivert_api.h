@@ -97,6 +97,7 @@ typedef struct pmx_wd_api {
     BOOL (*close)(HANDLE h);
     BOOL (*set_param)(HANDLE h, int param, UINT64 value);
     BOOL (*get_param)(HANDLE h, int param, UINT64 *value);
+    HANDLE (*copy)(HANDLE h); /* another handle for the same open device, or NULL */
 } pmx_wd_api;
 
 /* Check the files beside the program without loading them. `dir` NULL means the

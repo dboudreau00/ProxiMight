@@ -1626,35 +1626,36 @@ static HANDLE open_layer(wd_impl *im, const char *filter, int layer, INT16 prior
 /* The handle that drops what gets past `net`. When this program is killed, Windows closes
  * what it had open in the order of the handles' numbers, and what is still in the queue of
  * `net` is sent on at that moment. It ends here if this handle is still open then, so it
- * needs the higher number. A new one gets the lowest that is free, therefore those below
- * are taken for a moment. */
+ * needs the higher number. Which number Windows gives out next cannot be foretold: not the
+ * lowest that is free. So the handle is copied until a copy has a higher one. The driver
+ * knows only the open device behind all of them, which stays open with the last. */
 static HANDLE open_plug(wd_impl *im, pmx_status *st) {
-    HANDLE plug = NULL;
-    for (int i = 0; i < 4 && *st == PMX_OK; i++) {
-        HANDLE taken[256];
-        size_t n = 0;
-        while (i > 0 && n < PMX_ARRAY_LEN(taken) &&
-               (taken[n] = CreateEventW(NULL, FALSE, FALSE, NULL)) != NULL &&
-               (uintptr_t)taken[n++] < (uintptr_t)im->net) {
-        }
-        HANDLE next = open_layer(im, "outbound and !loopback and " JUDGED,
-                                 PMX_WD_LAYER_NETWORK, PLUG_PRIORITY, PMX_WD_FLAG_DROP, st);
-        while (n > 0) {
-            CloseHandle(taken[--n]);
-        }
-        if (next != NULL && plug != NULL) {
-            im->api->close(plug);
-        }
-        plug = next != NULL ? next : plug;
-        if ((uintptr_t)plug > (uintptr_t)im->net) {
-            return plug;
-        }
+    const size_t most = 16384;
+    HANDLE plug = open_layer(im, "outbound and !loopback and " JUDGED, PMX_WD_LAYER_NETWORK,
+                             PLUG_PRIORITY, PMX_WD_FLAG_DROP, st);
+    HANDLE *low = plug != NULL ? (HANDLE *)malloc(most * sizeof(*low)) : NULL;
+    HANDLE h = plug;
+    size_t n = 0;
+    while (low != NULL && h != NULL && (uintptr_t)h < (uintptr_t)im->net && n < most) {
+        low[n++] = h;
+        h = im->api->copy(plug);
     }
-    if (*st == PMX_OK) {
+    if (h == NULL && n > 0) {
+        h = low[--n]; /* no more copies: keep what there is */
+    }
+    if (n > 0) {
+        PMX_LOGD("[backend:windivert] %llu copies for a handle that is closed later",
+                 (unsigned long long)n);
+    }
+    while (n > 0) {
+        im->api->close(low[--n]);
+    }
+    free(low);
+    if (h != NULL && (uintptr_t)h < (uintptr_t)im->net) {
         PMX_LOGW("[backend:windivert] if this program is killed, a little more than usual "
                  "of what programs are sending can go out direct");
     }
-    return plug;
+    return h;
 }
 
 static pmx_status bring_up(wd_impl *im) {

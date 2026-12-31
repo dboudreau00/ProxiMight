@@ -233,8 +233,9 @@ void panel_checker(gui_app *app) {
     if (app->mtr_have_result) {
         const pmx_mtr_result *m = &app->mtr_result;
         char head[PMX_MAX_HOST + PMX_MAX_IP + 64];
-        snprintf(head, sizeof(head), "%s   %s   %zu hop%s%s", m->target, m->target_addr,
-                 m->hop_count, m->hop_count == 1 ? "" : "s",
+        const bool named = strcmp(m->target, m->target_addr) != 0;
+        snprintf(head, sizeof(head), "%s%s%s   %zu hop%s%s", m->target, named ? "   " : "",
+                 named ? m->target_addr : "", m->hop_count, m->hop_count == 1 ? "" : "s",
                  m->reached ? "" : ", the host did not answer");
         gui_note(m->reached ? GUI_ICON_CHECK : GUI_ICON_ALERT, head, m->reached ? t->ok : t->warn);
         if (m->hop_count > 0) path_table(app);

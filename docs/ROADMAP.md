@@ -32,6 +32,6 @@ on it.
 
 ## Not planned
 
-- Shipping WinDivert, Tor or a VPN client. Users get those from their source.
+- Shipping Tor or a VPN client. Users get those from their source.
 - A driver of our own.
 - Being a VPN. ProxiMight adds no encryption.

@@ -473,9 +473,15 @@ void gui_app_start_path_scan(gui_app *app, const char *host) {
 }
 
 void gui_event_clock(uint64_t ts_ms, char *buf, size_t n) {
-    uint64_t age_ms = pmx_now_ms();
-    age_ms = age_ms > ts_ms ? age_ms - ts_ms : 0;
-    time_t wall = time(NULL) - (time_t)(age_ms / 1000u);
+    /* When the program's own clock was at zero. Kept, or rounding would move a row back
+     * and forth by a second; taken anew only when the PC's clock was set. */
+    static int64_t zero_ms;
+    struct timespec now;
+    if (timespec_get(&now, TIME_UTC) == TIME_UTC) {
+        int64_t z = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000 - (int64_t)pmx_now_ms();
+        if (z - zero_ms > 1500 || zero_ms - z > 1500) zero_ms = z;
+    }
+    time_t wall = (time_t)((zero_ms + (int64_t)ts_ms) / 1000);
     struct tm tmv;
     memset(&tmv, 0, sizeof(tmv));
 #if defined(_WIN32)

@@ -168,6 +168,7 @@ static void travel(const fake_packet *p, int priority) {
 }
 
 static size_t g_low_plugs; /* so many numbers below all others are free for it */
+static bool g_no_copy;
 
 static HANDLE fake_open(const char *filter, int layer, INT16 priority, UINT64 flags) {
     HANDLE r = INVALID_HANDLE_VALUE;
@@ -295,6 +296,20 @@ static BOOL fake_close(HANDLE hd) {
     return TRUE;
 }
 
+/* The same device behind another number: a low one as long as there are any. */
+static HANDLE fake_copy(HANDLE hd) {
+    HANDLE r = NULL;
+    AcquireSRWLockExclusive(&g_lock);
+    CHECK(((fake_handle *)hd)->open);
+    if (!g_no_copy && g_handles < PMX_ARRAY_LEN(g_h)) {
+        fake_handle *h = g_low_plugs > 0 ? &g_h[--g_low_plugs] : &g_h[g_handles++];
+        *h = *(fake_handle *)hd;
+        r = (HANDLE)h;
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    return r;
+}
+
 static BOOL fake_set(HANDLE hd, int param, UINT64 value) {
     if (param == PMX_WD_PARAM_QUEUE_TIME) {
         CHECK(value >= 100 && value <= 16000); /* what the driver accepts */
@@ -310,7 +325,7 @@ static BOOL fake_get(HANDLE hd, int param, UINT64 *value) {
 }
 
 static const pmx_wd_api FAKE_API = {fake_open,  fake_recv, fake_send, fake_shutdown,
-                                    fake_close, fake_set,  fake_get};
+                                    fake_close, fake_set,  fake_get,  fake_copy};
 
 /* ---- the rest of Windows ------------------------------------------------ */
 
@@ -746,7 +761,7 @@ static void fresh(void) {
     g_calls[0] = '\0';
     g_low_plugs = 0;
     g_packets_late = false;
-    g_reads_fail = g_reports_fail = g_reports_late = g_no_plug = g_before_says_no = g_after_says_no = false;
+    g_reads_fail = g_reports_fail = g_reports_late = g_no_plug = g_no_copy = g_before_says_no = g_after_says_no = false;
     g_fail_open = g_kill_switch = g_dhcp_server = false;
     g_during_open = g_during_owners = NULL;
     g_gone = g_young = g_renamed = g_slow = 0;
@@ -860,10 +875,11 @@ static void wrong_driver(void) {
 /* When the program is killed, Windows closes the handles in the order of their numbers.
  * The one that drops what the first one lets go of has to be the later one. */
 static void order_of_handles(void) {
-    for (size_t low = 0; low < 6; low++) {
+    for (size_t low = 0; low < 12; low++) {
         fresh();
         g_handles = 5; /* the numbers below are free */
-        g_low_plugs = low;
+        g_low_plugs = low % 6;
+        g_no_copy = low >= 6; /* then it has to do with the number it got */
         start();
         const fake_handle *net = net_handle(), *plug = NULL;
         for (size_t i = 0; i < g_handles; i++) {
@@ -872,7 +888,7 @@ static void order_of_handles(void) {
                 plug = &g_h[i];
             }
         }
-        CHECK(plug != NULL && (low < 4 ? plug > net : plug < net));
+        CHECK(plug != NULL && (low > 6 ? plug < net : plug > net));
         CHECK_EQ_INT(open_handles(), 4);
         CHECK_EQ_INT(g_b->stop(g_b), PMX_OK);
         CHECK_EQ_INT(open_handles(), 0);

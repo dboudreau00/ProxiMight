@@ -3,6 +3,23 @@
 Format after [Keep a Changelog](https://keepachangelog.com/), versions after
 [SemVer](https://semver.org/).
 
+## [3.0.1] - 2026-12-31
+
+### Added
+
+- A second download that has the driver in it. Unpack and start, nothing to fetch. The
+  small one without the driver stays, for PCs whose security software objects to it.
+- The source of WinDivert 2.2.2 beside the downloads, as its licence asks.
+
+### Fixed
+
+- With *Only through proxies* and *Block IPv6 egress*, which is the default, programs
+  could no longer reach their proxy for IPv6 addresses after about a minute. The kill
+  switch also dropped the messages with which Windows finds its router. Nothing leaked.
+- When ProxiMight was killed, more than one to three packets could go out direct, up to
+  64 KB, depending on the order in which Windows closed its handles.
+- Times in the list of connections could jump back and forth by a second.
+
 ## [3.0.0] - 2026-12-30
 
 3.0.0 is the first version that was run against real traffic, in an isolated lab.
