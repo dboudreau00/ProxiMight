@@ -441,18 +441,26 @@ try {
     $w = Recorded 'strict'
     Check '11d wirecheck: from before Stop until after it, only the proxy was spoken to' ($w.Clean -and $w.Frames -gt 3) "$($w.Said); $($w.Frames) frames"
     $p | Where-Object { -not $_.HasExited } | Stop-Process -Force
-    $l = Start-Live "$ProxyA --rule `"app=curl.exe|do=A`" --default direct"
-    $p = & $jobs; Start-Sleep -Milliseconds 1500; $up = @($p | Where-Object { -not $_.HasExited }).Count
-    Capture 'c11' $Real
-    $l.Process.Kill(); $l.Process.WaitForExit(); $script:Live = $null
-    Start-Sleep -Milliseconds 4000; $c = Captured 'c11'
-    $out = @($c | Where-Object { $_ -match "$([regex]::Escape($Me))\.\d+ >|$([regex]::Escape($Me6))\.\d+ >" }); $data = 0
-    foreach ($x in $out) { if ($x -match 'length (\d+)') { $data += [int]$Matches[1] } }
-    $flows = @($out | ForEach-Object { if ($_ -match '> (\S+):') { $Matches[1] } } | Sort-Object -Unique)
+    # Several times, with the handle numbers in another order each time: Windows closes
+    # them in that order, and what it closes first must not be what keeps the PC shut.
+    $rounds = @(); $worst = 0; $most = 0; $copied = 0; $all = $true
+    foreach ($n in 0, 3000, 3000, 3000, 3000) {
+      $l = Start-Live "$ProxyA --rule `"app=curl.exe|do=A`" --default direct --scramble-handles $n"
+      $p = & $jobs; Start-Sleep -Milliseconds 1500; $up = @($p | Where-Object { -not $_.HasExited }).Count
+      Capture 'c11' $Real
+      if (@(Read-Live $l | Where-Object { $_.ev -eq 'log' -and $_.text -match 'copies for a handle' }).Count) { $copied++ }
+      $weak = @(Read-Live $l | Where-Object { $_.ev -eq 'log' -and $_.text -match 'more than usual' }).Count
+      $l.Process.Kill(); $l.Process.WaitForExit(); $script:Live = $null
+      Start-Sleep -Milliseconds 4000; $c = Captured 'c11'
+      $out = @($c | Where-Object { $_ -match "$([regex]::Escape($Me))\.\d+ >|$([regex]::Escape($Me6))\.\d+ >" }); $data = 0
+      foreach ($x in $out) { if ($x -match 'length (\d+)') { $data += [int]$Matches[1] } }
+      $worst = [Math]::Max($worst, $data); $most = [Math]::Max($most, $out.Count); $rounds += "$($out.Count) packets, $data bytes"
+      $all = $all -and $up -eq 5 -and $weak -eq 0
+      $p | Where-Object { -not $_.HasExited } | Stop-Process -Force
+    }
     # What a kill lets out cannot be nothing: the programs go on sending until the real
     # destination answers. It must not be more than what is on its way at that moment.
-    Check '11b the process is killed instead: a few packets at most' ($up -eq 5 -and $out.Count -le 12 -and $data -le 64KB) "$up transfers running; in 4 s $($out.Count) packets with $data bytes of the programs' data left this machine for $($flows.Count) of the real destinations ($($flows -join ', '))"
-    $p | Where-Object { -not $_.HasExited } | Stop-Process -Force
+    Check '11b the process is killed instead: a few packets at most' ($all -and $most -le 12 -and $worst -le 64KB) "5 transfers running, 5 times; in 4 s this left the machine for the real destinations: $($rounds -join '; '); the handle was copied in $copied of 5"
     $s = Get-Seen $Curl "http://$Alpha/"
     Check '11c after a kill the network works again at once' ($s -eq $Me) "seen from $s"
     Test-Capture '11e'
