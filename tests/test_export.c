@@ -40,7 +40,8 @@ static void test_header_only(void) {
     char *csv = NULL;
     CHECK_EQ_INT(pmx_events_to_csv(NULL, 0, 1000, 1000, &csv), PMX_OK);
     CHECK(csv != NULL);
-    CHECK_STR_EQ(csv, "time_utc,app,target_host,target_port,verdict,via,rule\r\n");
+    CHECK_STR_EQ(csv, "time_utc,app,target_host,target_port,verdict,via,rule,"
+                      "protocol,target_ip,source,outcome,detail\r\n");
     pmx_export_string_free(csv);
 }
 
@@ -56,9 +57,33 @@ static void test_plain_rows(void) {
     CHECK_EQ_INT(pmx_events_to_csv(evs, 2, 100000, 1788091200, &csv), PMX_OK);
     CHECK_EQ_INT(count_lines(csv), 3);
     CHECK(strstr(csv, "2026-08-30T11:59:55Z,chrome.exe,142.250.74.36,443,Proxy,"
-                      "Tor (local),Browsers via Tor\r\n") != NULL);
-    CHECK(strstr(csv, "2026-08-30T12:00:00Z,ssh.exe,10.0.0.7,22,Direct,,LAN\r\n") !=
+                      "Tor (local),Browsers via Tor,TCP,142.250.74.36,,,\r\n") != NULL);
+    CHECK(strstr(csv, "2026-08-30T12:00:00Z,ssh.exe,10.0.0.7,22,Direct,,LAN,TCP,10.0.0.7,,,\r\n") !=
           NULL);
+    pmx_export_string_free(csv);
+}
+
+static void test_what_happened(void) {
+    pmx_conn_event evs[3];
+    evs[0] = make_event("a.exe", "alpha.lab.test", 443, PMX_VERDICT_PROXY, "A", "r", 0);
+    pmx_strlcpy(evs[0].host_ip, "203.0.113.10", sizeof(evs[0].host_ip));
+    pmx_strlcpy(evs[0].source, "windivert", sizeof(evs[0].source));
+    evs[0].outcome = PMX_OUTCOME_FAILED;
+    pmx_strlcpy(evs[0].outcome_detail, "refused, \"no\"", sizeof(evs[0].outcome_detail));
+    evs[1] = make_event("b.exe", "example.com", 53, PMX_VERDICT_DIRECT, "", "r", 0);
+    evs[1].udp = true;
+    evs[1].simulated = true;
+    pmx_strlcpy(evs[1].source, "stub", sizeof(evs[1].source));
+    evs[2] = make_event("c.exe", "2001:db8::1", 1, PMX_VERDICT_PROXY, "", "r", 0);
+    pmx_strlcpy(evs[2].source, "=cmd", sizeof(evs[2].source));
+    evs[2].outcome = PMX_OUTCOME_LEAKED;
+    pmx_strlcpy(evs[2].outcome_detail, "-1+1", sizeof(evs[2].outcome_detail));
+    char *csv = NULL;
+    CHECK_EQ_INT(pmx_events_to_csv(evs, 3, 0, 0, &csv), PMX_OK);
+    CHECK(strstr(csv, ",alpha.lab.test,443,Proxy,A,r,TCP,203.0.113.10,windivert,"
+                      "Failed,\"refused, \"\"no\"\"\"\r\n") != NULL);
+    CHECK(strstr(csv, ",example.com,53,Direct,,r,UDP,,stub (simulated),,\r\n") != NULL);
+    CHECK(strstr(csv, ",TCP,2001:db8::1,\"'=cmd\",Leaked direct,\"'-1+1\"\r\n") != NULL);
     pmx_export_string_free(csv);
 }
 
@@ -152,6 +177,7 @@ static void test_invalid_args(void) {
 int main(void) {
     test_header_only();
     test_plain_rows();
+    test_what_happened();
     test_escaping();
     test_formula_injection_guard();
     test_future_timestamp_clamps();

@@ -2,6 +2,8 @@
  * pmx_export.c — CSV rendering of the connections log.
  */
 #include "proximight/pmx_export.h"
+#include "pmx_fs.h"
+#include "pmx_ip.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,7 +126,8 @@ pmx_status pmx_events_to_csv(const pmx_conn_event *evs, size_t n,
 
     sbuf sb;
     memset(&sb, 0, sizeof(sb));
-    bool ok = sb_puts(&sb, "time_utc,app,target_host,target_port,verdict,via,rule\r\n");
+    bool ok = sb_puts(&sb, "time_utc,app,target_host,target_port,verdict,via,rule,"
+                           "protocol,target_ip,source,outcome,detail\r\n");
     for (size_t i = 0; ok && i < n; i++) {
         const pmx_conn_event *e = &evs[i];
         char when[40];
@@ -144,6 +147,23 @@ pmx_status pmx_events_to_csv(const pmx_conn_event *evs, size_t n,
         ok = ok && sb_put_field(&sb, e->via_label);
         ok = ok && sb_put(&sb, ",", 1);
         ok = ok && sb_put_field(&sb, e->rule_name);
+        ok = ok && sb_put(&sb, ",", 1);
+        ok = ok && sb_put_field(&sb, e->udp ? "UDP" : "TCP");
+        ok = ok && sb_put(&sb, ",", 1);
+        unsigned char ip[16];
+        ok = ok && sb_put_field(&sb, e->host_ip[0] != '\0' ? e->host_ip
+                                     : pmx_ip_mapped(e->host, ip) ? e->host
+                                                                 : "");
+        ok = ok && sb_put(&sb, ",", 1);
+        /* A simulated row must not pass for a real one once it is in a file. */
+        char source[PMX_MAX_LABEL + 16];
+        snprintf(source, sizeof(source), "%s%s", e->source,
+                 e->simulated ? " (simulated)" : "");
+        ok = ok && sb_put_field(&sb, source);
+        ok = ok && sb_put(&sb, ",", 1);
+        ok = ok && sb_put_field(&sb, pmx_outcome_str(e->outcome));
+        ok = ok && sb_put(&sb, ",", 1);
+        ok = ok && sb_put_field(&sb, e->outcome_detail);
         ok = ok && sb_put(&sb, "\r\n", 2);
     }
     if (!ok) {
@@ -165,16 +185,9 @@ pmx_status pmx_events_csv_save(const pmx_conn_event *evs, size_t n,
     if (st != PMX_OK) {
         return st;
     }
-    FILE *f = fopen(path, "wb");
-    if (f == NULL) {
-        free(csv);
-        return PMX_ERR_IO;
-    }
-    size_t len = strlen(csv);
-    size_t put = fwrite(csv, 1, len, f);
-    int close_err = fclose(f);
+    st = pmx_fs_write_atomic(path, csv, strlen(csv));
     free(csv);
-    return (put == len && close_err == 0) ? PMX_OK : PMX_ERR_IO;
+    return st;
 }
 
 void pmx_export_string_free(char *s) { free(s); }

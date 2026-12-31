@@ -1,16 +1,49 @@
 #include "proximight/pmx_log.h"
 #include "proximight/pmx_net.h"    /* pmx_now_ms */
 #include "proximight/pmx_thread.h" /* pmx_mutex  */
+#include "pmx_fs.h"
 
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 
 static FILE *g_file = NULL;
+static char g_path[PMX_MAX_PATH];
+static size_t g_size;
+static size_t g_max = 5u * 1024 * 1024;
 static pmx_log_level g_level = PMX_LOG_INFO;
 static pmx_log_sink_fn g_sink = NULL;
 static void *g_sink_user = NULL;
 static pmx_mutex *g_mutex = NULL;
+
+/* ---- the file, all under g_mutex ---------------------------------------- */
+
+static void note_size(void) {
+    long at = ftell(g_file);
+    g_size = at > 0 ? (size_t)at : 0;
+}
+
+static void open_file(const char *mode) {
+    g_file = pmx_fs_open(g_path, mode);
+    if (g_file != NULL) {
+        fseek(g_file, 0, SEEK_END);
+        note_size();
+    }
+}
+
+/* Make room for `need` more bytes. The full file becomes the one older file that is
+ * kept. If somebody holds it so that it cannot be renamed, it is started over: the
+ * limit counts for more than the old lines. */
+static void make_room(size_t need) {
+    if (g_file == NULL || g_size == 0 || g_size + need <= g_max) {
+        return;
+    }
+    char old[PMX_MAX_PATH + 8];
+    snprintf(old, sizeof(old), "%s.old", g_path);
+    fclose(g_file);
+    g_file = NULL;
+    open_file(pmx_fs_replace(g_path, old) == PMX_OK ? "a" : "w");
+}
 
 pmx_status pmx_log_init(const char *file_path, pmx_log_level min_level) {
     if (g_mutex == NULL) {
@@ -26,7 +59,8 @@ pmx_status pmx_log_init(const char *file_path, pmx_log_level min_level) {
         g_file = NULL;
     }
     if (file_path != NULL && file_path[0] != '\0') {
-        g_file = fopen(file_path, "a");
+        pmx_strlcpy(g_path, file_path, sizeof(g_path));
+        open_file("a");
     }
     pmx_mutex_unlock(g_mutex);
     return PMX_OK;
@@ -49,6 +83,7 @@ void pmx_log_shutdown(void) {
     }
 }
 
+void pmx_log_set_max_bytes(size_t bytes) { g_max = bytes; }
 void pmx_log_set_level(pmx_log_level min_level) { g_level = min_level; }
 pmx_log_level pmx_log_get_level(void) { return g_level; }
 
@@ -101,8 +136,12 @@ void pmx_logv(pmx_log_level level, const char *fmt, va_list ap) {
         pmx_mutex_lock(g_mutex);
     }
     if (g_file != NULL) {
+        make_room(strlen(msg) + 40); /* time, level and line end */
+    }
+    if (g_file != NULL) {
         fprintf(g_file, "%s [%-5s] %s\n", stamp, pmx_log_level_str(level), msg);
         fflush(g_file);
+        note_size();
     }
     fprintf(stderr, "%s [%-5s] %s\n", stamp, pmx_log_level_str(level), msg);
     pmx_log_sink_fn sink = g_sink;
