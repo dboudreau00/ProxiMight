@@ -1,11 +1,11 @@
 /*
- * gui_backend.h — C interface to the C++ GLFW/OpenGL3/imgui shim (guix_*).
+ * gui_backend.h: C interface to the C++ side of the GUI (guix_*).
  *
- * The shim owns the window, the GL context, the imgui platform/renderer
- * backends, fonts, and the render loop. It also exposes stable C wrappers for
- * the few imgui calls whose by-value return ABI varies between cimgui versions
- * (geometry getters) and for direct ImDrawList drawing (so the custom
- * chain-link artwork is painted from C without touching cimgui at all).
+ * gui_backend.cpp owns the window, the GL context, the imgui backends, the
+ * render loop and everything the operating system does for us (tray, dialogs,
+ * elevation). gui_draw.cpp has the fonts and the stable C wrappers over imgui
+ * geometry and ImDrawList. The headless test replaces the first and links the
+ * second unchanged.
  *
  * Colors are packed IM_COL32 (0xAABBGGRR). Use guix_rgba / guix_rgbaf.
  */
@@ -13,28 +13,52 @@
 #define PMX_GUI_BACKEND_H
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /* ---- lifecycle --------------------------------------------------------- */
-bool guix_init(const char *title, int width, int height);
+/* `scale` 0 follows the monitor. */
+bool guix_init(const char *title, int width, int height, float scale);
 void guix_shutdown(void);
 bool guix_should_close(void);
 void guix_request_close(void);
+void guix_cancel_close(void);
 void guix_set_window_title(const char *title);
 
-/* Pump OS events WITHOUT starting an imgui frame. The hidden-in-tray loop
- * needs this: tray messages must keep arriving while no frame is built. */
+/* Pump OS events. Handlers (drop, tick, session end) run inside this call and
+ * inside native dialogs, never while an imgui frame is being built. */
 void guix_poll_events(void);
+/* The same, sleeping until something arrives. False when nothing did. */
+bool guix_wait_events(int timeout_ms);
+/* Wait for the monitor in guix_end_frame. Some drivers wait by spinning, so this
+ * is only worth it while something is moving. */
+void guix_set_vsync(bool on);
+/* Called about 60 times a second while Windows runs its own message loop
+ * (dragging or resizing the window, a file dialog). */
+void guix_set_tick_handler(void (*fn)(void *user), void *user);
+/* Called once when Windows is shutting down or signing out. The process may be
+ * ended as soon as it returns. */
+void guix_set_session_end_handler(void (*fn)(void *user), void *user);
+
+/* A second copy started on the same data folder asks the first to come forward.
+ * `tag` identifies the folder. */
+void guix_listen_for_show(unsigned tag);
+void guix_ask_other_to_show(unsigned tag);
+/* GLFW owns the UTF-8 paths for the duration of the callback only. */
+typedef void (*guix_drop_fn)(void *user, int count, const char *const *paths);
+void guix_set_drop_handler(guix_drop_fn handler, void *user);
 
 /* ---- window state (persistence + tray) --------------------------------- */
 bool guix_window_visible(void);
 bool guix_window_minimized(void);
+/* Client size in physical pixels. */
+void guix_window_set_size(int w, int h);
 void guix_window_hide(void);
 /* Show + de-minimize + focus — the "restore from tray" gesture. */
-void guix_window_show(void);
+void guix_window_show(void); /* to the front, as far as the system allows it */
 /* Live geometry in screen coordinates. Any out-pointer may be NULL. */
 void guix_window_get_geometry(int *x, int *y, int *w, int *h, bool *maximized);
 /* Apply a saved geometry. The position is used only when `has_pos` AND the
@@ -47,9 +71,11 @@ void guix_window_apply_geometry(int x, int y, int w, int h, bool has_pos,
 typedef enum guix_tray_event {
     GUIX_TRAY_NONE = 0,
     GUIX_TRAY_SHOW,          /* left click / "Show ProxiMight"          */
-    GUIX_TRAY_TOGGLE_ENGINE, /* "Start proxifying" / "Stop proxifying"  */
-    GUIX_TRAY_QUIT
+    GUIX_TRAY_TOGGLE_ENGINE, /* "Start engine" / "Stop engine"  */
+    GUIX_TRAY_QUIT,
+    GUIX_TRAY_START_AGAIN    /* offered after interception was lost */
 } guix_tray_event;
+enum { GUIX_ENGINE_STOPPED = 0, GUIX_ENGINE_RUNNING, GUIX_ENGINE_LOST };
 
 /* Install the tray icon (chain-link mark). Returns false where unsupported. */
 bool guix_tray_init(void);
@@ -59,13 +85,27 @@ bool guix_tray_init(void);
  * the window can vanish with nothing left to bring it back. */
 bool guix_tray_available(void);
 /* Keep the tooltip + context-menu wording in step with the engine. */
-void guix_tray_set_state(bool engine_running);
+void guix_tray_set_state(int state, const char *tip);
 /* Drain one queued tray event per call; GUIX_TRAY_NONE when empty. */
 int guix_tray_poll(void);
 void guix_tray_shutdown(void);
 
-/* Open a folder in the OS file manager (Explorer / Finder / xdg-open). */
+/* Open a folder in the OS file manager, or a web page in the browser. */
 void guix_open_folder(const char *dir);
+void guix_open_url(const char *url);
+/* The folder this program runs from. */
+bool guix_program_dir(char *out, size_t cap);
+
+/* Start this program again as administrator with these arguments (UTF-8, quoted).
+ * Blocks while the Windows prompt is open, so call it from a worker thread. */
+enum { GUIX_ELEVATE_STARTED = 0, GUIX_ELEVATE_DECLINED, GUIX_ELEVATE_FAILED };
+int guix_restart_elevated(const char *args);
+
+/* Paths are UTF-8 in this whole interface. */
+bool guix_remove_file(const char *path);
+enum { GUIX_PATH_MISSING = 0, GUIX_PATH_FILE, GUIX_PATH_FOLDER };
+int guix_path_kind(const char *path);
+bool guix_resolve_shortcut(const char *lnk, char *out, size_t cap);
 
 /* ---- window icon ------------------------------------------------------- */
 /* One square RGBA image: `size` x `size`, 4 bytes per pixel, NOT premultiplied,
@@ -93,17 +133,22 @@ void guix_set_window_icon(const guix_icon_image *images, int count);
 void guix_set_titlebar_theme(bool dark, unsigned caption, unsigned text,
                              unsigned border);
 
-/* Poll input + start a new imgui frame. */
+/* Start a new imgui frame. */
 void guix_begin_frame(void);
 /* Render the frame, clearing to the given background color, then present. */
 void guix_end_frame(float bg_r, float bg_g, float bg_b);
 
-/* Native "open file" dialog. Returns false if cancelled or unavailable.
- * `patterns` is a semicolon list like "*.ovpn;*.conf". */
+/* Write the next finished frame to `path` (UTF-8) as a BMP file. */
+void guix_save_picture(const char *path);
+
+/* Native dialogs. They return false when cancelled or unavailable, and must be
+ * called between frames. guix_choose_app returns a UTF-8 path. `patterns` is a
+ * semicolon list like "*.ovpn;*.conf". */
+bool guix_choose_app(char *out, size_t cap);
 bool guix_open_file_dialog(const char *title, const char *filter_label,
                            const char *patterns, char *out, size_t cap);
 
-float guix_dpi_scale(void);  /* content scale of the primary monitor */
+float guix_dpi_scale(void);  /* scale of the monitor the window is on */
 double guix_time(void);      /* seconds since start (for animation)  */
 
 /* Heading font (a larger weight) for titles; pair push/pop. */
@@ -119,13 +164,18 @@ void guix_push_font_px(float px);      /* body / UI face   */
 void guix_push_bold_px(float px);      /* semibold face    */
 void guix_push_mono_px(float px);      /* monospace face   */
 
+typedef enum guix_face { GUIX_BODY = 0, GUIX_MONO, GUIX_BOLD } guix_face;
+
 /* Text metrics for an arbitrary face+size without pushing it. */
-void guix_calc_text_px(const char *text, float px, bool mono, float *w,
+void guix_calc_text_px(const char *text, float px, int face, float *w,
                        float *h);
 
 /* Draw text in a specific face+size at a screen position. */
 void guix_draw_text_px(float x, float y, unsigned col, const char *text,
-                       float px, bool mono);
+                       float px, int face);
+/* Same, shortened with an ellipsis to fit `max_w`. True when it was cut. */
+bool guix_draw_text_fit(float x, float y, unsigned col, const char *text,
+                        float px, int face, float max_w);
 /* Same, but letter-spaced — the design's small uppercase labels. */
 void guix_draw_text_tracked(float x, float y, unsigned col, const char *text,
                             float px, float tracking);
@@ -140,8 +190,12 @@ void guix_window_pos(float *x, float *y);
 void guix_window_size(float *w, float *h);
 void guix_mouse_pos(float *x, float *y);
 void guix_calc_text(const char *text, float *w, float *h);
+void guix_calc_text_wrapped(const char *text, float wrap, float *w, float *h);
 
 /* ---- ImDrawList drawing into the current window ----------------------- */
+/* Horizontal cubic with level tangents at the two endpoints. */
+void guix_draw_route(float x0, float y0, float x1, float y1, float bend,
+                     unsigned col, float thickness);
 void guix_draw_line(float x0, float y0, float x1, float y1, unsigned col,
                     float thickness);
 void guix_draw_rect(float x0, float y0, float x1, float y1, unsigned col,

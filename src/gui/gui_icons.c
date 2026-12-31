@@ -219,6 +219,60 @@ void gui_icon(gui_icon_id id, float x, float y, float s, unsigned col) {
         L(x + s * 0.68f, y + s * 0.18f, x + s * 0.54f, y + s * 0.38f);
         L(x + s * 0.68f, y + s * 0.18f, x + s * 0.82f, y + s * 0.38f);
         break;
+    case GUI_ICON_UNDO:
+    case GUI_ICON_REDO: {
+        /* An arrow that turns back; redo is its mirror image. */
+        const float d = id == GUI_ICON_UNDO ? 1.0f : -1.0f;
+        const float ax = cx - d * s * 0.30f, ay = y + s * 0.38f;
+        L(ax, ay, cx + d * s * 0.10f, ay);
+        if (d > 0) arc(cx + s * 0.10f, ay + s * 0.19f, s * 0.19f, -PMX_PI * 0.5f,
+                       PMX_PI * 0.5f, col, t, 14);
+        else       arc(cx - s * 0.10f, ay + s * 0.19f, s * 0.19f, PMX_PI * 0.5f,
+                       PMX_PI * 1.5f, col, t, 14);
+        L(cx + d * s * 0.10f, ay + s * 0.38f, cx - d * s * 0.12f, ay + s * 0.38f);
+        L(ax, ay, ax + d * s * 0.15f, ay - s * 0.15f);
+        L(ax, ay, ax + d * s * 0.15f, ay + s * 0.15f);
+        break;
+    }
+    case GUI_ICON_EYE:
+    case GUI_ICON_EYE_OFF:
+        /* Two shallow arcs meeting at the corners. */
+        arc(cx, cy + s * 0.27f, s * 0.46f, PMX_PI * 1.20f, PMX_PI * 1.80f, col, t, 14);
+        arc(cx, cy - s * 0.27f, s * 0.46f, PMX_PI * 0.20f, PMX_PI * 0.80f, col, t, 14);
+        guix_draw_circle(cx, cy, s * 0.11f, col, t, 14);
+        if (id == GUI_ICON_EYE_OFF)
+            L(x + s * 0.22f, y + s * 0.82f, x + s * 0.78f, y + s * 0.18f);
+        break;
+    case GUI_ICON_ALERT:
+        guix_draw_triangle(cx, y + s * 0.16f, x + s * 0.88f, y + s * 0.82f,
+                           x + s * 0.12f, y + s * 0.82f, col, t);
+        L(cx, y + s * 0.40f, cx, y + s * 0.59f);
+        DOTF(cx, y + s * 0.70f, t * 0.62f);
+        break;
+    case GUI_ICON_FOLDER:
+        L(x + s * 0.14f, y + s * 0.26f, x + s * 0.40f, y + s * 0.26f);
+        L(x + s * 0.40f, y + s * 0.26f, x + s * 0.50f, y + s * 0.37f);
+        L(x + s * 0.50f, y + s * 0.37f, x + s * 0.86f, y + s * 0.37f);
+        L(x + s * 0.86f, y + s * 0.37f, x + s * 0.86f, y + s * 0.78f);
+        L(x + s * 0.86f, y + s * 0.78f, x + s * 0.14f, y + s * 0.78f);
+        L(x + s * 0.14f, y + s * 0.78f, x + s * 0.14f, y + s * 0.26f);
+        break;
+    case GUI_ICON_COPY:
+        guix_draw_rect(x + s * 0.34f, y + s * 0.16f, x + s * 0.80f, y + s * 0.64f, col,
+                       s * 0.08f, t);
+        L(x + s * 0.34f, y + s * 0.36f, x + s * 0.20f, y + s * 0.36f);
+        L(x + s * 0.20f, y + s * 0.36f, x + s * 0.20f, y + s * 0.84f);
+        L(x + s * 0.20f, y + s * 0.84f, x + s * 0.66f, y + s * 0.84f);
+        L(x + s * 0.66f, y + s * 0.84f, x + s * 0.66f, y + s * 0.64f);
+        break;
+    case GUI_ICON_EXPORT:
+        L(cx, y + s * 0.14f, cx, y + s * 0.60f);
+        L(cx, y + s * 0.14f, x + s * 0.34f, y + s * 0.31f);
+        L(cx, y + s * 0.14f, x + s * 0.66f, y + s * 0.31f);
+        L(x + s * 0.18f, y + s * 0.56f, x + s * 0.18f, y + s * 0.82f);
+        L(x + s * 0.18f, y + s * 0.82f, x + s * 0.82f, y + s * 0.82f);
+        L(x + s * 0.82f, y + s * 0.82f, x + s * 0.82f, y + s * 0.56f);
+        break;
     default:
         break;
     }
@@ -237,10 +291,7 @@ void gui_icon_inline(gui_icon_id id, float size, unsigned col) {
 /* --------------------------------------------------------------------------
  *  Offline rasterizer for the window / taskbar icon.
  *
- *  Same construction as guix_draw_chain_mark(): two stadium-shaped links, each
- *  22x34 units and offset 11 units from the centre, stroked at 3.2 units, with
- *  the right link drawn behind the left and then re-stroked across the lower
- *  overlap so the two read as interlocked. Here it is evaluated per pixel from
+ *  Mirror guix_draw_chain_mark() without an ImDrawList. Each pixel samples
  *  a signed distance field instead of through ImDrawList, because an icon is a
  *  bitmap and there is no draw list at start-up.
  * ------------------------------------------------------------------------- */
@@ -292,10 +343,9 @@ void gui_icon_chain_rgba(int size, unsigned char *out) {
     const float bar_y0 = oy + 12.4f * u;
     const float bar_y1 = oy + 19.6f * u;
 
-    /* Accent + its dim variant, matching the dark theme's #22d3ee / #0e7490
-     * so the taskbar icon reads as the same brand as the sidebar mark. */
-    const float a_r = 34.0f / 255.0f, a_g = 211.0f / 255.0f, a_b = 238.0f / 255.0f;
-    const float b_r = 14.0f / 255.0f, b_g = 116.0f / 255.0f, b_b = 144.0f / 255.0f;
+    /* Violet front link and mint back link, as in assets/proximight-mark.svg. */
+    const float a_r = 174.0f / 255.0f, a_g = 155.0f / 255.0f, a_b = 1.0f;
+    const float b_r = 81.0f / 255.0f, b_g = 218.0f / 255.0f, b_b = 187.0f / 255.0f;
 
     enum { SS = 4 }; /* 4x4 supersampling — the only antialiasing here */
     const float inv_samples = 1.0f / (float)(SS * SS);
@@ -330,8 +380,7 @@ void gui_icon_chain_rgba(int size, unsigned char *out) {
             cov_b *= inv_samples;
             cov_band *= inv_samples;
 
-            /* "over" compositing, premultiplied: right link, then left link on
-             * top, then the right link's lower band back over it. */
+            /* Composite mint, then violet, then the violet joint. */
             float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
 #define PMX_OVER(sr, sg, sb, sa)                                               \
     do {                                                                       \

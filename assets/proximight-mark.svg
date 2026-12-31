@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="512" height="512" role="img" aria-labelledby="title">
+  <title id="title">ProxiMight interlocking links</title>
+  <g transform="translate(1.28 1.28) scale(.92)" fill="none" stroke-width="2.4">
+    <rect x="2.6" y="9.4" width="17" height="13.2" rx="6.6" stroke="#51dabb"/>
+    <rect x="12.4" y="9.4" width="17" height="13.2" rx="6.6" stroke="#ae9bff"/>
+    <path d="M16 12.4v7.2" stroke="#ae9bff"/>
+  </g>
+</svg>

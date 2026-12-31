@@ -7,230 +7,201 @@
 #include <stdio.h>
 #include <string.h>
 
-static const char *const kChainModes[] = {"Sequential (through all hops)",
-                                           "Redundancy (fail over to next)"};
+static const char *const kModes[] = {"Through every hop", "First one that works"};
 
-static bool chain_row(gui_app *app, const pmx_chain *c) {
+static void chain_row(gui_app *app, const pmx_chain *c) {
     const gui_theme *t = &app->theme;
     const float s = guix_dpi_scale();
-    float availw = 0;
-    guix_content_avail(&availw, NULL);
-    float h = 46.0f * s;
-    float x0 = 0, y0 = 0;
-    guix_cursor_screen(&x0, &y0);
-    char id[48];
-    snprintf(id, sizeof(id), "##chrow%llu", (unsigned long long)c->id);
-    bool pressed = igInvisibleButton(id, v2(availw, h), 0);
-    bool hovered = igIsItemHovered(0);
-    bool selected = (app->sel_chain == c->id);
-    unsigned bg = selected ? gui_theme_u32a(t->accent, t->dark ? 0.18f : 0.12f)
-                           : (hovered ? gui_theme_u32(t->surface2) : 0);
-    if ((bg >> 24) != 0) {
-        guix_draw_rect_filled(x0, y0, x0 + availw, y0 + h, bg, 8 * s);
-    }
-    if (selected) {
-        guix_draw_rect_filled(x0, y0 + 8 * s, x0 + 3 * s, y0 + h - 8 * s,
-                              gui_theme_u32(t->accent), 2 * s);
-    }
-    gui_icon(GUI_ICON_CHAIN, x0 + 10 * s, y0 + (h - 22 * s) * 0.5f, 22 * s,
+    const float h = 52 * s;
+    const bool selected = app->sel_chain == c->id;
+    float x, y, w;
+    igPushID_Int((int)c->id);
+    if (gui_list_row("##row", selected, h, &x, &y, &w)) app->sel_chain = c->id;
+    gui_icon(GUI_ICON_CHAIN, x + 10 * s, y + 15 * s, 22 * s,
              gui_theme_u32(selected ? t->accent : t->text_dim));
-    guix_draw_text(x0 + 40 * s, y0 + 8 * s, gui_theme_u32(t->text), c->label);
-    char sub[64];
-    snprintf(sub, sizeof(sub), "%s • %zu hop%s", pmx_chain_mode_str(c->mode),
-             c->hop_count, c->hop_count == 1 ? "" : "s");
-    guix_draw_text(x0 + 40 * s, y0 + h - 20 * s, gui_theme_u32(t->text_dim), sub);
-    return pressed;
+    float rw = 0;
+    if (!c->enabled) {
+        guix_calc_text_px("Off", 14, GUIX_BODY, &rw, NULL);
+        guix_draw_text_px(x + w - rw - 12 * s, y + 9 * s, gui_theme_u32(t->text_faint),
+                          "Off", 14, GUIX_BODY);
+    }
+    if (guix_draw_text_fit(x + 42 * s, y + 7 * s, gui_theme_u32(t->text),
+                           c->label[0] ? c->label : "(unnamed)", 17, GUIX_BODY,
+                           w - 60 * s - rw))
+        igSetItemTooltip("%s", c->label);
+    char sub[96];
+    snprintf(sub, sizeof(sub), "%zu hop%s   %s", c->hop_count,
+             c->hop_count == 1 ? "" : "s", kModes[c->mode == PMX_CHAIN_REDUNDANCY]);
+    guix_draw_text_fit(x + 42 * s, y + 28 * s, gui_theme_u32(t->text_dim), sub, 14,
+                       GUIX_BODY, w - 54 * s);
+    igPopID();
+}
+
+/* The hops as links on one line of travel. A sequence is joined by a solid line;
+ * alternatives hang off a dashed one, because only one of them is used. */
+static void hop_list(gui_app *app, pmx_chain *c) {
+    const gui_theme *t = &app->theme;
+    const float s = guix_dpi_scale();
+    const pmx_profile *pf = pmx_engine_profile(app->engine);
+    const bool sequence = c->mode == PMX_CHAIN_SEQUENTIAL;
+    int remove_hop = -1, from = -1, to = -1;
+    const float h = 46 * s;
+    for (size_t i = 0; i < c->hop_count; i++) {
+        igPushID_Int((int)i);
+        const pmx_proxy *p = pmx_profile_find_proxy_c(pf, c->hops[i]);
+        const bool usable = p != NULL && p->enabled;
+        float x, y, w;
+        guix_cursor_screen(&x, &y);
+        guix_content_avail(&w, NULL);
+        const float cx = x + 15 * s, cy = y + h * 0.5f;
+        if (i + 1 < c->hop_count) {
+            if (sequence) {
+                guix_draw_line(cx, cy + 12 * s, cx, cy + h - 12 * s + 3 * s,
+                               gui_theme_u32(t->accent), 2 * s);
+            } else {
+                for (float yy = cy + 14 * s; yy < cy + h - 12 * s; yy += 6 * s)
+                    guix_draw_line(cx, yy, cx, yy + 3 * s, gui_theme_u32(t->text_faint),
+                                   1.5f * s);
+            }
+        }
+        const pmx_check_result *r = gui_app_find_check(app, c->hops[i], (int)i);
+        const float *ring = !usable ? t->danger : r ? gui_check_color(t, r) : t->accent;
+        guix_draw_circle_filled(cx, cy, 12 * s, gui_theme_u32a(ring, 0.16f), 24);
+        guix_draw_circle(cx, cy, 12 * s, gui_theme_u32(ring), 1.5f * s, 24);
+        char num[8];
+        snprintf(num, sizeof(num), "%zu", i + 1);
+        float nw;
+        guix_calc_text_px(num, 14, GUIX_BODY, &nw, NULL);
+        guix_draw_text_px(cx - nw / 2, cy - 8 * s, gui_theme_u32(t->text), num, 14,
+                          GUIX_BODY);
+        const float buttons = 94 * s, room = w - 40 * s - buttons;
+        guix_draw_text_fit(x + 38 * s, y + 5 * s,
+                           gui_theme_u32(usable ? t->text : t->danger),
+                           p ? p->label : "Missing proxy", 17, GUIX_BODY, room);
+        char sub[PMX_MAX_HOST + PMX_MAX_MSG];
+        if (p == NULL) pmx_strlcpy(sub, "Remove this hop or add another proxy", sizeof(sub));
+        else if (!p->enabled) pmx_strlcpy(sub, "This proxy is turned off", sizeof(sub));
+        else if (r != NULL) gui_check_text(app, r, sub, sizeof(sub));
+        else snprintf(sub, sizeof(sub), "%s   %s:%u", pmx_proxy_type_str(p->type),
+                      p->host, (unsigned)p->port);
+        guix_draw_text_fit(x + 38 * s, y + 25 * s, gui_theme_u32(t->text_dim), sub, 14,
+                           GUIX_BODY, room);
+        igSetCursorScreenPos(v2(x + w - buttons, y + 8 * s));
+        igBeginDisabled(i == 0);
+        if (gui_icon_button("##up", GUI_ICON_UP, "Move up", GUI_BTN_GHOST)) {
+            from = (int)i;
+            to = from - 1;
+        }
+        igEndDisabled();
+        igSameLine(0, 2 * s);
+        igBeginDisabled(i + 1 == c->hop_count);
+        if (gui_icon_button("##down", GUI_ICON_DOWN, "Move down", GUI_BTN_GHOST)) {
+            from = (int)i;
+            to = from + 1;
+        }
+        igEndDisabled();
+        igSameLine(0, 2 * s);
+        if (gui_icon_button("##rm", GUI_ICON_CROSS, "Remove hop", GUI_BTN_DANGER))
+            remove_hop = (int)i;
+        igSetCursorScreenPos(v2(x, y + h));
+        igDummy(v2(w, 1));
+        igPopID();
+    }
+    if (from >= 0 && pmx_chain_move_hop(c, (size_t)from, (size_t)to) == PMX_OK)
+        gui_commit(app, "Move hop");
+    if (remove_hop >= 0 && pmx_chain_remove_hop(c, (size_t)remove_hop) == PMX_OK)
+        gui_commit(app, "Remove hop");
 }
 
 static void chain_editor(gui_app *app, pmx_chain *c) {
     const gui_theme *t = &app->theme;
     const float s = guix_dpi_scale();
     pmx_profile *pf = pmx_engine_profile(app->engine);
-
-    gui_section_header(GUI_ICON_CHAIN, c->label[0] ? c->label : "Chain", NULL);
-    gui_vspace(8 * s);
-    gui_field_label("Label");
-    gui_input_text("##chlabel", "Chain name", c->label, sizeof(c->label), false);
-    gui_vspace(6 * s);
-    gui_field_label("Mode");
-    int mode = (int)c->mode;
-    if (gui_combo("##chmode", &mode, kChainModes, 2)) {
-        c->mode = (pmx_chain_mode)mode;
+    igPushID_Int((int)c->id);
+    gui_card_title(c->label[0] ? c->label : "Chain", 0);
+    gui_field_label("Name");
+    if (gui_text(app, "##label", "Two hops abroad", c->label, sizeof(c->label)))
+        gui_commit(app, "Rename chain");
+    gui_field_label("Connections go");
+    int mode = c->mode == PMX_CHAIN_REDUNDANCY;
+    if (gui_segmented("##mode", kModes, 2, &mode, NULL, 0)) {
+        c->mode = mode ? PMX_CHAIN_REDUNDANCY : PMX_CHAIN_SEQUENTIAL;
+        gui_commit(app, "Change chain mode");
     }
-    gui_vspace(4 * s);
-    igTextUnformatted("Enabled", NULL);
-    igSameLine(0, 10 * s);
-    gui_toggle("##chen", &c->enabled);
-    gui_vspace(10 * s);
-
-    gui_field_label("Hops");
-    if (c->hop_count == 0) {
-        igPushStyleColor_Vec4(ImGuiCol_Text,
-                              v4(t->text_faint[0], t->text_faint[1], t->text_faint[2], 1));
-        igTextWrapped("No hops yet. Add a proxy below.");
-        igPopStyleColor(1);
-    }
-    int remove_hop = -1, mv_from = -1, mv_to = -1;
-    for (size_t h = 0; h < c->hop_count; h++) {
-        igPushID_Int((int)h + 1);
-        const pmx_proxy *p = pmx_profile_find_proxy_c(pf, c->hops[h]);
-        char line[128];
-        snprintf(line, sizeof(line), "%zu.  %s", h + 1,
-                 p ? p->label : "(missing proxy)");
-
-        /* per-hop status from cache */
-        const pmx_check_result *r = gui_app_find_check(app, c->hops[h], (int)h);
-        const float *dotc = t->text_faint;
-        if (r != NULL) {
-            dotc = (r->status == PMX_OK) ? t->ok : (r->reachable ? t->warn : t->danger);
+    gui_vspace(2 * s);
+    gui_rule();
+    if (gui_toggle_row("##on", "Use this chain", NULL, &c->enabled))
+        gui_commit(app, c->enabled ? "Turn on chain" : "Turn off chain");
+    gui_rule();
+    gui_subtitle("Hops");
+    hop_list(app, c);
+    if (c->hop_count == 0)
+        gui_note(GUI_ICON_ALERT, "A chain needs at least one proxy before rules can use it.",
+                 t->warn);
+    if (c->hop_count >= PMX_MAX_CHAIN_HOPS) {
+        char full[64];
+        snprintf(full, sizeof(full), "A chain can have up to %d hops.", PMX_MAX_CHAIN_HOPS);
+        gui_paragraph(full);
+    } else if (pf->proxy_count == 0) {
+        gui_paragraph("Add a proxy server first.");
+    } else if (gui_combo_begin("##add", "Add a hop", 240 * s)) {
+        for (size_t i = 0; i < pf->proxy_count; i++) {
+            igPushID_Int((int)pf->proxies[i].id);
+            if (igSelectable_Bool(pf->proxies[i].label[0] ? pf->proxies[i].label
+                                                          : "(unnamed)", false, 0, v2(0, 0)) &&
+                pmx_chain_add_hop(c, pf->proxies[i].id) == PMX_OK)
+                gui_commit(app, "Add hop");
+            igPopID();
         }
-        float cx = 0, cy = 0;
-        guix_cursor_screen(&cx, &cy);
-        guix_draw_circle_filled(cx + 5 * s, cy + igGetTextLineHeight() * 0.5f, 5 * s,
-                                gui_theme_u32(dotc), 16);
-        igDummy(v2(16 * s, 0));
-        igSameLine(0, 0);
-        igTextUnformatted(line, NULL);
-
-        igSameLine(0, 10 * s);
-        {
-            float aw = 0;
-            guix_content_avail(&aw, NULL);
-            igDummy(v2(aw - 108 * s, 1));
-            igSameLine(0, 0);
-        }
-        if (gui_icon_button("##hup", GUI_ICON_UP, "Move up", GUI_BTN_GHOST) && h > 0) {
-            mv_from = (int)h;
-            mv_to = (int)h - 1;
-        }
-        igSameLine(0, 2 * s);
-        if (gui_icon_button("##hdn", GUI_ICON_DOWN, "Move down", GUI_BTN_GHOST) &&
-            h + 1 < c->hop_count) {
-            mv_from = (int)h;
-            mv_to = (int)h + 1;
-        }
-        igSameLine(0, 2 * s);
-        if (gui_icon_button("##hrm", GUI_ICON_TRASH, "Remove hop", GUI_BTN_DANGER)) {
-            remove_hop = (int)h;
-        }
-        igPopID();
-        gui_vspace(2 * s);
+        gui_combo_end();
     }
-    if (mv_from >= 0) {
-        pmx_chain_move_hop(c, (size_t)mv_from, (size_t)mv_to);
+    gui_vspace(2 * s);
+    gui_rule();
+    gui_vspace(2 * s);
+    igBeginDisabled(c->hop_count == 0);
+    if (gui_primary_button("Test", GUI_ICON_REFRESH)) {
+        if (gui_app_test_chain(app, c)) gui_app_status(app, "Testing each hop…");
     }
-    if (remove_hop >= 0) {
-        pmx_chain_remove_hop(c, (size_t)remove_hop);
-    }
-
-    gui_vspace(8 * s);
-    /* Add hop. */
-    if (pf->proxy_count > 0 && c->hop_count < PMX_MAX_CHAIN_HOPS) {
-        static int add_idx = 0;
-        const char *labels[257];
-        pmx_id ids[257];
-        int count = 0;
-        for (size_t i = 0; i < pf->proxy_count && count < 256; i++) {
-            labels[count] = pf->proxies[i].label;
-            ids[count] = pf->proxies[i].id;
-            count++;
-        }
-        if (add_idx >= count) {
-            add_idx = 0;
-        }
-        igSetNextItemWidth(240 * s);
-        igCombo_Str_arr("##addhop", &add_idx, labels, count, -1);
-        igSameLine(0, 8 * s);
-        if (gui_secondary_button("Add hop", GUI_ICON_PLUS)) {
-            pmx_chain_add_hop(c, ids[add_idx]);
-        }
-    } else if (c->hop_count >= PMX_MAX_CHAIN_HOPS) {
-        gui_note(GUI_ICON_CHAIN, "Maximum hops reached for this chain.", t->warn);
-    }
-
-    gui_vspace(12 * s);
-    if (gui_primary_button("Test chain", GUI_ICON_REFRESH)) {
-        pmx_checker_submit_chain(pmx_engine_checker(app->engine), c, pf->proxies,
-                                 pf->proxy_count);
-        gui_app_status(app, "Testing chain hops…");
-    }
-    igSameLine(0, 8 * s);
-    pmx_id duplicate_id = PMX_ID_NONE;
-    if (gui_secondary_button("Duplicate", GUI_ICON_PLUS)) {
-        duplicate_id = c->id;
-    }
-    igSameLine(0, 8 * s);
-    if (gui_danger_button("Delete chain", GUI_ICON_TRASH)) {
-        gui_app_request_delete(app, 2, c->id, c->label);
-    }
-    if (duplicate_id != PMX_ID_NONE) {
-        /* Last thing in the editor: this reallocates pf->chains and kills `c`. */
-        pmx_chain *nc = pmx_profile_duplicate_chain(pf, duplicate_id);
-        if (nc != NULL) {
-            app->sel_chain = nc->id;
-            gui_app_status(app, "Chain duplicated.");
-        }
-    }
+    igEndDisabled();
+    gui_flow(gui_button_width("Duplicate", true, 0));
+    if (gui_secondary_button("Duplicate", GUI_ICON_PLUS))
+        gui_act_queue(app, GUI_ACT_DUP_CHAIN, c->id);
+    gui_flow(gui_button_width("Delete", true, 0));
+    if (gui_danger_button("Delete", GUI_ICON_TRASH))
+        gui_app_request_delete(app, GUI_ACT_DEL_CHAIN, c->id, c->label);
+    igPopID();
 }
 
 void panel_chains(gui_app *app) {
-    const gui_theme *t = &app->theme;
     const float s = guix_dpi_scale();
     pmx_profile *pf = pmx_engine_profile(app->engine);
+    const gui_split sp = gui_split_layout(pf->chain_count);
 
-    if (igBeginTable("##chcols", 2, 0, v2(0, 0), 0)) {
-        igTableSetupColumn("list", ImGuiTableColumnFlags_WidthStretch, 0.40f, 0);
-        igTableSetupColumn("edit", ImGuiTableColumnFlags_WidthStretch, 0.60f, 0);
-        igTableNextRow(0, 0);
+    gui_card_begin("##list", sp.list_w, sp.list_h);
+    gui_card_title("Chains", gui_button_width("Add", true, 0));
+    if (gui_primary_button("Add", GUI_ICON_PLUS))
+        gui_act_queue(app, GUI_ACT_ADD_CHAIN, PMX_ID_NONE);
+    gui_vspace(1 * s);
+    igBeginChild_Str("##rows", v2(0, 0), ImGuiChildFlags_NavFlattened, 0);
+    igPushStyleVar_Vec2(ImGuiStyleVar_ItemSpacing, v2(0, 2 * s));
+    if (pf->chain_count == 0) gui_empty(GUI_ICON_CHAIN, "No chains yet.", NULL);
+    for (size_t i = 0; i < pf->chain_count; i++) chain_row(app, &pf->chains[i]);
+    igPopStyleVar(1);
+    igEndChild();
+    gui_card_end();
+    gui_split_next(&sp);
 
-        igTableSetColumnIndex(0);
-        if (gui_card_begin("##chlist", 0)) {
-            gui_section_header(GUI_ICON_CHAIN, "Proxy chains", NULL);
-            igSameLine(0, 10 * s);
-            {
-                float aw = 0;
-                guix_content_avail(&aw, NULL);
-                igDummy(v2(aw - 70 * s, 1));
-                igSameLine(0, 0);
-            }
-            if (gui_primary_button("Add", GUI_ICON_PLUS)) {
-                pmx_chain *nc = pmx_profile_add_chain(pf);
-                if (nc != NULL) {
-                    app->sel_chain = nc->id;
-                }
-            }
-            gui_vspace(6 * s);
-            if (pf->chain_count == 0) {
-                igPushStyleColor_Vec4(ImGuiCol_Text, v4(t->text_faint[0],
-                                                        t->text_faint[1],
-                                                        t->text_faint[2], 1));
-                igTextWrapped("No chains yet. A chain routes through several "
-                              "proxies in sequence, or fails over between them.");
-                igPopStyleColor(1);
-            }
-            for (size_t i = 0; i < pf->chain_count; i++) {
-                if (chain_row(app, &pf->chains[i])) {
-                    app->sel_chain = pf->chains[i].id;
-                }
-                gui_vspace(2 * s);
-            }
-            gui_card_end();
-        }
-
-        igTableSetColumnIndex(1);
-        if (gui_card_begin("##chedit", 0)) {
-            pmx_chain *sel = pmx_profile_find_chain(pf, app->sel_chain);
-            if (sel != NULL) {
-                chain_editor(app, sel);
-            } else {
-                igPushStyleColor_Vec4(ImGuiCol_Text, v4(t->text_faint[0],
-                                                        t->text_faint[1],
-                                                        t->text_faint[2], 1));
-                igTextWrapped("Select a chain, or add one, to edit its hops.");
-                igPopStyleColor(1);
-            }
-            gui_card_end();
-        }
-        igEndTable();
+    gui_card_begin("##edit", 0, sp.edit_h);
+    pmx_chain *sel = pmx_profile_find_chain(pf, app->sel_chain);
+    if (sel != NULL) {
+        chain_editor(app, sel);
+    } else if (gui_empty(GUI_ICON_CHAIN,
+                         pf->chain_count
+                             ? "Choose a chain to edit it."
+                             : "A chain sends connections through several proxies in a row, "
+                               "or through the first one that works.",
+                         pf->chain_count ? NULL : "Add chain")) {
+        gui_act_queue(app, GUI_ACT_ADD_CHAIN, PMX_ID_NONE);
     }
+    gui_card_end();
 }

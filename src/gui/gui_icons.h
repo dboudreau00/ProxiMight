@@ -40,6 +40,14 @@ typedef enum gui_icon_id {
     GUI_ICON_PAUSE,
     GUI_ICON_TERMINAL,
     GUI_ICON_SWAP,     /* throughput: opposed arrows       */
+    GUI_ICON_UNDO,
+    GUI_ICON_REDO,
+    GUI_ICON_EYE,
+    GUI_ICON_EYE_OFF,
+    GUI_ICON_ALERT,  /* a triangle with a mark in it */
+    GUI_ICON_FOLDER,
+    GUI_ICON_COPY,   /* two sheets              */
+    GUI_ICON_EXPORT, /* an arrow out of a tray  */
     GUI_ICON__COUNT
 } gui_icon_id;
 

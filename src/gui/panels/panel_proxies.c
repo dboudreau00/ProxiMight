@@ -10,229 +10,162 @@
 static const char *const kProxyTypes[] = {"SOCKS5", "SOCKS4", "SOCKS4a", "HTTP",
                                            "HTTPS"};
 
-static const float *proxy_status_color(gui_app *app, const pmx_proxy *p) {
-    const gui_theme *t = &app->theme;
-    if (!p->enabled) {
-        return t->text_faint;
-    }
-    const pmx_check_result *r = gui_app_find_check(app, p->id, -1);
-    if (r == NULL) {
-        return t->text_faint;
-    }
-    if (r->status == PMX_OK) {
-        return t->ok;
-    }
-    if (r->reachable) {
-        return t->warn;
-    }
-    return t->danger;
-}
-
-static bool proxy_row(gui_app *app, const pmx_proxy *p) {
+static void proxy_row(gui_app *app, const pmx_proxy *p) {
     const gui_theme *t = &app->theme;
     const float s = guix_dpi_scale();
-    float availw = 0;
-    guix_content_avail(&availw, NULL);
-    float h = 46.0f * s;
-    float x0 = 0, y0 = 0;
-    guix_cursor_screen(&x0, &y0);
-    char id[48];
-    snprintf(id, sizeof(id), "##pxrow%llu", (unsigned long long)p->id);
-    bool pressed = igInvisibleButton(id, v2(availw, h), 0);
-    bool hovered = igIsItemHovered(0);
-    bool selected = (app->sel_proxy == p->id);
-
-    unsigned bg = selected ? gui_theme_u32a(t->accent, t->dark ? 0.18f : 0.12f)
-                           : (hovered ? gui_theme_u32(t->surface2) : 0);
-    if ((bg >> 24) != 0) {
-        guix_draw_rect_filled(x0, y0, x0 + availw, y0 + h, bg, 8.0f * s);
+    const float h = 52 * s;
+    float x, y, w;
+    igPushID_Int((int)p->id);
+    if (gui_list_row("##row", app->sel_proxy == p->id, h, &x, &y, &w)) {
+        app->sel_proxy = p->id;
+        app->reveal_id = 0;
     }
-    if (selected) {
-        guix_draw_rect_filled(x0, y0 + 8 * s, x0 + 3.0f * s, y0 + h - 8 * s,
-                              gui_theme_u32(t->accent), 2.0f * s);
-    }
-    guix_draw_circle_filled(x0 + 16 * s, y0 + h * 0.5f, 5.0f * s,
-                            gui_theme_u32(proxy_status_color(app, p)), 16);
-    guix_draw_text(x0 + 30 * s, y0 + 8 * s, gui_theme_u32(t->text), p->label);
-    char sub[320];
-    snprintf(sub, sizeof(sub), "%s  •  %s:%u", pmx_proxy_type_str(p->type), p->host,
-             (unsigned)p->port);
-    guix_draw_text(x0 + 30 * s, y0 + h - 20 * s, gui_theme_u32(t->text_dim), sub);
-    if (!p->enabled) {
-        float tw = 0, th = 0;
-        guix_calc_text("disabled", &tw, &th);
-        guix_draw_text(x0 + availw - tw - 12 * s, y0 + 8 * s,
-                       gui_theme_u32(t->text_faint), "disabled");
-    }
-    return pressed;
+    const pmx_check_result *r = gui_app_find_check(app, p->id, -1);
+    char right[24] = "";
+    if (!p->enabled) pmx_strlcpy(right, "Off", sizeof(right));
+    else if (r != NULL && r->status != PMX_OK && !gui_answers_but(r->status))
+        pmx_strlcpy(right, "Failed", sizeof(right));
+    else if (r != NULL && r->latency_ms >= 0) /* amber when it cannot reach the target */
+        snprintf(right, sizeof(right), "%d ms", r->latency_ms);
+    float rw = 0;
+    if (right[0]) guix_calc_text_px(right, 14, GUIX_BODY, &rw, NULL);
+    const float *dot = p->enabled ? gui_check_color(t, r) : t->text_faint;
+    guix_draw_circle_filled(x + 17 * s, y + h * 0.5f, 4.5f * s, gui_theme_u32(dot), 16);
+    guix_draw_text_px(x + w - rw - 12 * s, y + 9 * s,
+                      gui_theme_u32(p->enabled ? dot : t->text_faint), right, 14,
+                      GUIX_BODY);
+    bool cut = guix_draw_text_fit(x + 32 * s, y + 7 * s,
+                                  gui_theme_u32(p->enabled ? t->text : t->text_dim),
+                                  p->label[0] ? p->label : "(unnamed)", 17, GUIX_BODY,
+                                  w - 52 * s - rw);
+    char sub[PMX_MAX_HOST + 32];
+    snprintf(sub, sizeof(sub), "%s   %s:%u", pmx_proxy_type_str(p->type),
+             p->host[0] ? p->host : "no address", (unsigned)p->port);
+    cut |= guix_draw_text_fit(x + 32 * s, y + 28 * s, gui_theme_u32(t->text_dim), sub,
+                              14, GUIX_BODY, w - 44 * s);
+    if (cut) igSetItemTooltip("%s\n%s", p->label, sub);
+    igPopID();
 }
 
 static void proxy_editor(gui_app *app, pmx_proxy *p) {
     const gui_theme *t = &app->theme;
     const float s = guix_dpi_scale();
+    igPushID_Int((int)p->id);
+    gui_card_title(p->label[0] ? p->label : "Proxy", 0);
 
-    gui_section_header(GUI_ICON_LINK, p->label[0] ? p->label : "Proxy", NULL);
-    gui_vspace(8 * s);
-
-    gui_field_label("Label");
-    gui_input_text("##pxlabel", "e.g. Home SOCKS", p->label, sizeof(p->label),
-                   false);
-    gui_vspace(6 * s);
-
-    gui_field_label("Type");
-    int type = (int)p->type;
-    if (gui_combo("##pxtype", &type, kProxyTypes, 5)) {
-        p->type = (pmx_proxy_type)type;
+    static const float two[] = {1, 1}, wide[] = {2.4f, 1};
+    if (gui_grid_begin("##g1", 2, two)) {
+        gui_grid_next();
+        gui_field_label("Name");
+        if (gui_text(app, "##label", "Office proxy", p->label, sizeof(p->label)))
+            gui_commit(app, "Rename proxy");
+        gui_grid_next();
+        gui_field_label("Type");
+        int type = (int)p->type;
+        if (gui_combo("##type", &type, kProxyTypes, 5, 0)) {
+            /* Follow the usual port of the new type, unless it was changed. */
+            if (p->port == pmx_proxy_type_default_port(p->type))
+                p->port = pmx_proxy_type_default_port((pmx_proxy_type)type);
+            p->type = (pmx_proxy_type)type;
+            gui_commit(app, "Change proxy type");
+        }
+        gui_grid_end();
     }
-    gui_vspace(6 * s);
-
-    if (igBeginTable("##hostport", 2, 0, v2(0, 0), 0)) {
-        igTableSetupColumn("h", ImGuiTableColumnFlags_WidthStretch, 0.7f, 0);
-        igTableSetupColumn("p", ImGuiTableColumnFlags_WidthStretch, 0.3f, 0);
-        igTableNextRow(0, 0);
-        igTableSetColumnIndex(0);
-        gui_field_label("Host");
-        gui_input_text("##pxhost", "host or IP", p->host, sizeof(p->host), false);
-        igTableSetColumnIndex(1);
+    if (gui_grid_begin("##g2", 2, wide)) {
+        gui_grid_next();
+        gui_field_label("Host name or address");
+        if (gui_text(app, "##host", "proxy.example.com", p->host, sizeof(p->host)))
+            gui_commit(app, "Change proxy address");
+        gui_grid_next();
         gui_field_label("Port");
         int port = (int)p->port;
-        if (gui_input_int("##pxport", &port, 1, 65535)) {
+        if (gui_number(app, "##port", &port, 1, 65535)) {
             p->port = (pmx_port)port;
+            gui_commit(app, "Change proxy port");
         }
-        igEndTable();
+        gui_grid_end();
     }
-    gui_vspace(8 * s);
-
-    igTextUnformatted("Requires authentication", NULL);
-    igSameLine(0, 10 * s);
-    gui_toggle("##pxauth", &p->use_auth);
-    if (p->use_auth) {
-        gui_vspace(4 * s);
-        gui_field_label("Username");
-        gui_input_text("##pxuser", NULL, p->username, sizeof(p->username), false);
-        gui_vspace(4 * s);
+    gui_vspace(4 * s);
+    gui_rule();
+    if (gui_toggle_row("##on", "Use this proxy", NULL, &p->enabled))
+        gui_commit(app, p->enabled ? "Turn on proxy" : "Turn off proxy");
+    if (gui_toggle_row("##auth", "Sign in", NULL, &p->use_auth))
+        gui_commit(app, "Change proxy sign-in");
+    if (p->use_auth && gui_grid_begin("##g3", 2, two)) {
+        gui_grid_next();
+        gui_field_label("User name");
+        if (gui_text(app, "##user", NULL, p->username, sizeof(p->username)))
+            gui_commit(app, "Change proxy user name");
+        gui_grid_next();
         gui_field_label("Password");
-        gui_input_text("##pxpass", NULL, p->password, sizeof(p->password), true);
+        if (gui_password(app, "##pass", p->password, sizeof(p->password)))
+            gui_commit(app, "Change proxy password");
+        gui_grid_end();
     }
-    gui_vspace(8 * s);
+    gui_rule();
+    gui_vspace(2 * s);
 
-    igTextUnformatted("Enabled", NULL);
-    igSameLine(0, 10 * s);
-    gui_toggle("##pxenabled", &p->enabled);
-    gui_vspace(10 * s);
-
-    /* Validation hint. */
-    char why[96];
-    pmx_status vst = pmx_proxy_validate(p, why, sizeof(why));
-    if (vst != PMX_OK && why[0]) {
-        gui_note(GUI_ICON_SHIELD, why, t->warn);
-        gui_vspace(8 * s);
+    char why[160] = "";
+    if (pmx_proxy_validate(p, why, sizeof(why)) != PMX_OK && why[0]) {
+        char say[170];
+        gui_sentence(say, sizeof(say), why);
+        gui_note(GUI_ICON_ALERT, say, t->warn);
+        gui_vspace(2 * s);
     }
 
     if (gui_primary_button("Test", GUI_ICON_REFRESH)) {
-        pmx_checker_submit(pmx_engine_checker(app->engine), p);
-        gui_app_status(app, "Testing proxy…");
+        if (gui_app_test_proxy(app, p)) gui_app_status(app, "Testing the proxy…");
     }
-    igSameLine(0, 8 * s);
-    pmx_id duplicate_id = PMX_ID_NONE;
-    if (gui_secondary_button("Duplicate", GUI_ICON_PLUS)) {
-        duplicate_id = p->id;
-    }
-    igSameLine(0, 8 * s);
-    if (gui_danger_button("Delete", GUI_ICON_TRASH)) {
-        gui_app_request_delete(app, 0, p->id, p->label);
-    }
-    if (duplicate_id != PMX_ID_NONE) {
-        /* Deferred to the end: duplicating reallocates pf->proxies, and `p`
-         * (plus the check-result lookup above) points into the old array. */
-        pmx_proxy *np =
-            pmx_profile_duplicate_proxy(pmx_engine_profile(app->engine),
-                                        duplicate_id);
-        if (np != NULL) {
-            app->sel_proxy = np->id;
-            gui_app_status(app, "Proxy duplicated.");
-        }
-        return; /* `p` may be dangling either way — stop drawing this frame */
-    }
+    gui_flow(gui_button_width("Duplicate", true, 0));
+    if (gui_secondary_button("Duplicate", GUI_ICON_PLUS))
+        gui_act_queue(app, GUI_ACT_DUP_PROXY, p->id);
+    gui_flow(gui_button_width("Delete", true, 0));
+    if (gui_danger_button("Delete", GUI_ICON_TRASH))
+        gui_app_request_delete(app, GUI_ACT_DEL_PROXY, p->id, p->label);
 
-    /* Latest result. */
     const pmx_check_result *r = gui_app_find_check(app, p->id, -1);
     if (r != NULL) {
-        gui_vspace(10 * s);
-        const float *c = (r->status == PMX_OK) ? t->ok
-                          : r->reachable       ? t->warn
-                                               : t->danger;
-        gui_status_pill(r->message, c);
-        if (r->egress_ip[0]) {
-            gui_vspace(2 * s);
-            char eg[96];
-            snprintf(eg, sizeof(eg), "egress IP: %s", r->egress_ip);
-            igPushStyleColor_Vec4(ImGuiCol_Text,
-                                  v4(t->text_dim[0], t->text_dim[1], t->text_dim[2], 1));
-            igTextUnformatted(eg, NULL);
-            igPopStyleColor(1);
-        }
+        gui_vspace(4 * s);
+        char msg[PMX_MAX_MSG + PMX_MAX_IP + 32];
+        gui_check_text(app, r, msg, PMX_MAX_MSG);
+        const size_t n = strlen(msg);
+        if (r->egress_ip[0])
+            snprintf(msg + n, sizeof(msg) - n, "   Seen from outside as %s.", r->egress_ip);
+        gui_note(r->status == PMX_OK ? GUI_ICON_CHECK : GUI_ICON_ALERT, msg,
+                 gui_check_color(t, r));
     }
+    igPopID();
 }
 
 void panel_proxies(gui_app *app) {
     const float s = guix_dpi_scale();
     pmx_profile *pf = pmx_engine_profile(app->engine);
+    const gui_split sp = gui_split_layout(pf->proxy_count);
 
-    if (igBeginTable("##pxcols", 2, ImGuiTableFlags_None, v2(0, 0), 0)) {
-        igTableSetupColumn("list", ImGuiTableColumnFlags_WidthStretch, 0.40f, 0);
-        igTableSetupColumn("edit", ImGuiTableColumnFlags_WidthStretch, 0.60f, 0);
-        igTableNextRow(0, 0);
+    gui_card_begin("##list", sp.list_w, sp.list_h);
+    gui_card_title("Servers", gui_button_width("Add", true, 0));
+    if (gui_primary_button("Add", GUI_ICON_PLUS))
+        gui_act_queue(app, GUI_ACT_ADD_PROXY, PMX_ID_NONE);
+    gui_vspace(1 * s);
+    igBeginChild_Str("##rows", v2(0, 0), ImGuiChildFlags_NavFlattened, 0);
+    igPushStyleVar_Vec2(ImGuiStyleVar_ItemSpacing, v2(0, 2 * s));
+    if (pf->proxy_count == 0)
+        gui_empty(GUI_ICON_SERVER, "No proxy servers yet.", NULL);
+    for (size_t i = 0; i < pf->proxy_count; i++) proxy_row(app, &pf->proxies[i]);
+    igPopStyleVar(1);
+    igEndChild();
+    gui_card_end();
+    gui_split_next(&sp);
 
-        igTableSetColumnIndex(0);
-        if (gui_card_begin("##pxlist", 0)) {
-            gui_section_header(GUI_ICON_LINK, "Proxy servers", NULL);
-            igSameLine(0, 10 * s);
-            {
-                float aw = 0;
-                guix_content_avail(&aw, NULL);
-                float bw = 70 * s;
-                igDummy(v2(aw - bw, 1));
-                igSameLine(0, 0);
-            }
-            if (gui_primary_button("Add", GUI_ICON_PLUS)) {
-                pmx_proxy *np = pmx_profile_add_proxy(pf);
-                if (np != NULL) {
-                    app->sel_proxy = np->id;
-                }
-            }
-            gui_vspace(6 * s);
-            if (pf->proxy_count == 0) {
-                igPushStyleColor_Vec4(ImGuiCol_Text, v4(app->theme.text_faint[0],
-                                                        app->theme.text_faint[1],
-                                                        app->theme.text_faint[2], 1));
-                igTextWrapped("No proxies yet. Click Add to create one.");
-                igPopStyleColor(1);
-            }
-            for (size_t i = 0; i < pf->proxy_count; i++) {
-                if (proxy_row(app, &pf->proxies[i])) {
-                    app->sel_proxy = pf->proxies[i].id;
-                }
-                gui_vspace(2 * s);
-            }
-            gui_card_end();
-        }
-
-        igTableSetColumnIndex(1);
-        if (gui_card_begin("##pxedit", 0)) {
-            pmx_proxy *sel = pmx_profile_find_proxy(pf, app->sel_proxy);
-            if (sel != NULL) {
-                proxy_editor(app, sel);
-            } else {
-                igPushStyleColor_Vec4(ImGuiCol_Text, v4(app->theme.text_faint[0],
-                                                        app->theme.text_faint[1],
-                                                        app->theme.text_faint[2], 1));
-                igTextWrapped("Select a proxy on the left, or add one, to edit its "
-                              "settings.");
-                igPopStyleColor(1);
-            }
-            gui_card_end();
-        }
-        igEndTable();
+    gui_card_begin("##edit", 0, sp.edit_h);
+    pmx_proxy *sel = pmx_profile_find_proxy(pf, app->sel_proxy);
+    if (sel != NULL) {
+        proxy_editor(app, sel);
+    } else if (gui_empty(GUI_ICON_SERVER,
+                         pf->proxy_count ? "Choose a proxy to edit it."
+                                         : "Add the proxy server your apps should use.",
+                         pf->proxy_count ? NULL : "Add proxy")) {
+        gui_act_queue(app, GUI_ACT_ADD_PROXY, PMX_ID_NONE);
     }
+    gui_card_end();
 }
