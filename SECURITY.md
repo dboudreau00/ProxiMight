@@ -2,8 +2,7 @@
 
 ## Supported versions
 
-Only the latest release gets fixes. Versions before 3.0.0 never intercepted
-anything on a real system, although they said so. Do not use them.
+Only the latest release gets fixes.
 
 ## What counts
 
