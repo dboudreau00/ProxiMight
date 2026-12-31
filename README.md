@@ -31,10 +31,6 @@ The program does not notice.
 - **Kill switch:** nothing leaves the PC except to your proxies.
 - **The truth per connection:** what the rules decided, and what really happened to it.
 
-> [!IMPORTANT]
-> Versions up to 2.1.0 said that they block real connections. They did not: the driver could never be opened.
-> 3.0.0 is the first version that works on real traffic. Please update.
-
 ## Get started
 
 1. Download the zip from the [latest release](https://github.com/dboudreau00/ProxiMight/releases/latest), unpack it
