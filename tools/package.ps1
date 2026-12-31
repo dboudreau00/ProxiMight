@@ -280,7 +280,8 @@ function New-Download([string]$Path, [bool]$Driver) {
     $inside = [string[]]@(Get-ChildItem $stage -File | ForEach-Object Name)
     if (@($inside -like 'WinDivert*').Count -ne $(if ($Driver) { 3 } else { 0 })) { throw "Wrong files for ${Path}: $inside" }
     [Array]::Sort($inside, [StringComparer]::Ordinal)
-    Write-CrlfText (Join-Path $stage 'SHA256SUMS.txt') (Get-Sums $stage $inside)
+    # LF, so that sha256sum -c accepts it.
+    [IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS.txt'), (Get-Sums $stage $inside))
     New-Zip $Path $stage
 }
 

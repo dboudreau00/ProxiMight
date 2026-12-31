@@ -139,7 +139,7 @@ the other, which wrote down who connected and recorded the packets.
 | The proxy dies, or interception ends by itself, during transfers | Not one packet went direct |
 | Programs that take over each other's ports, 921,600 times | Not one packet under the wrong rule |
 | Kill switch against TCP, UDP, ping, IPv6, DNS, broadcast and tunnels | Only the allowed proxies on the wire |
-| ProxiMight is killed in the middle of 5 transfers | 1 to 3 packets went direct. The network works again at once |
+| ProxiMight is killed in the middle of 5 transfers | 1 to 3 packets went direct, 5 when all of them were uploads. The network works again at once |
 | 100 connections at once | All answered, all through the proxy |
 | 200 MB download | 184 to 301 MB/s through a proxy, 222 to 334 direct, 413 to 870 without ProxiMight |
 

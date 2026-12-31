@@ -36,7 +36,7 @@ the recording works.
 | The proxy does not answer | the connection fails; 0 packets went direct |
 | Interception ends by itself during transfers, in three ways | 0 packets went direct until the new start |
 | Stop during 5 transfers | 0 packets of them went direct |
-| ProxiMight killed during 5 transfers, 10 times | 2 or 3 packets (1972 bytes at most) of them went direct each time; after that the PC is open, as without ProxiMight |
+| ProxiMight killed during 5 transfers, 10 times | 2 or 3 packets (1972 bytes at most) of them went direct each time, and with 5 uploads one packet of each (7300 bytes); after that the PC is open, as without ProxiMight |
 | Four programs with different rules take turns on the same ports, 25,600 turns, also under load | 0 packets of the blocked or proxied ones. Of the 12,736 datagrams of the allowed ones 24 were dropped, on the slower machine 861, nearly all while another program opened and closed sockets without a pause. The check accepts a tenth |
 | The same for 921,600 turns | 0 packets; one of 115,200 proxied connections was refused, because the relay had reached its limit |
 | 600 programs that connect and end at once | 0 packets |
@@ -107,8 +107,9 @@ until you press *Start again* or *Stop*. With the kill switch on *Direct when a 
 fails*, connections go out direct instead.
 
 **If ProxiMight is killed**, connections that went through a proxy are not closed with it.
-The programs do not notice, and the next thing one of them sends on such a connection goes
-to the real server directly, from your own address, until that server ends it. *Stop* closes
+The programs do not notice. The next thing one of them sends on such a connection goes to
+the real server directly, from your own address, until that server ends it. For an upload
+that is still running Windows does this by itself: it sends the last packet again. *Stop* closes
 them first. Kill ProxiMight only when *Stop* does not work, and close the programs too.
 
 **Before Start and after Stop** nothing is intercepted or blocked. ProxiMight does
