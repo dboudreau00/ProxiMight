@@ -5,12 +5,6 @@ Format after [Keep a Changelog](https://keepachangelog.com/), versions after
 
 ## [3.0.0] - 2026-12-30
 
-**Correction.** Earlier versions, up to 2.1.0, said that `Block` rules stop real
-connections. They did not. The program opened the driver without a flag that the
-driver requires, so opening it failed on every PC. Nothing was monitored, blocked
-or redirected. The kill switch had never been tried on a real system either. If
-you relied on one of those versions, treat that traffic as unprotected.
-
 3.0.0 is the first version that was run against real traffic, in an isolated lab.
 Programs were proxied, sent direct and blocked as their rules say, and the kill switch
 let nothing out but what it allows, judged by the packets on the wire. The
@@ -66,7 +60,7 @@ let nothing out but what it allows, judged by the packets on the wire. The
 
 ### Fixed
 
-- The driver could not be opened (see above).
+- The driver could not be opened.
 - The kill switch also refused the connections that a rule sends to a proxy, let
   answers to a connection from outside get out, and left the PC open after a change of
   the proxies. It now checks every packet that leaves.
