@@ -36,6 +36,11 @@ CASES += [(n, "", [S, ok, f, O], False) for n, f in {
 v6ok = ip6("2001:db8:113::10", 6, tcp(80))
 CASES += [
     ("IPv6 endpoint, neighbour and listener messages", "--expect v6", [mark("v6"), v6ok, ip6("ff02::1:ff00:1", 58, b"\x87\0\0\0" + bytes(20)), ip6("ff02::16", 0, MLD), O], True),
+    ("neighbour messages while IPv6 is blocked", "--expect strict", [S, ok, ip6("ff02::1:ff00:1", 58, b"\x87\0\0\0" + bytes(20)), ip6("fd77::1", 58, b"\x88\0\0\0" + bytes(20)), O], True),
+    ("neighbour message beyond the link", "", [S, ok, ip6("2001:db8:113::10", 58, b"\x87\0\0\0" + bytes(20)), O], False),
+    ("router solicitation while IPv6 is blocked", "", [S, ok, ip6("ff02::2", 58, b"\x85\0\0\0" + bytes(4)), O], False),
+    ("listener report while IPv6 is blocked", "", [S, ok, ip6("ff02::16", 0, MLD), O], False),
+    ("IPv6 ping while IPv6 is blocked", "", [S, ok, ip6("fd77::1", 58, b"\x80\0\0\0" + bytes(4)), O], False),
     ("IPv6 routing header", "", [mark("v6"), v6ok, ip6("2001:db8:113::10", 43, bytes([6, 2, 2, 1]) + bytes(20) + tcp(80)), O], False),
     ("IPv6 destination options", "", [mark("v6"), v6ok, ip6("2001:db8:113::10", 60, bytes([6, 0]) + bytes(6) + tcp(80)), O], False),
     ("hop-by-hop header around TCP", "", [mark("v6"), v6ok, ip6("2001:db8:113::10", 0, bytes([6, 0]) + bytes(6) + tcp(80)), O], False),

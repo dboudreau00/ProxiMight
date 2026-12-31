@@ -104,6 +104,11 @@ end. Restart the program to be sure. UDP is judged from the next datagram on.
 until you press *Start again* or *Stop*. With the kill switch on *Direct when a proxy
 fails*, connections go out direct instead.
 
+**If ProxiMight is killed**, connections that went through a proxy are not closed with it.
+The programs do not notice, and the next thing one of them sends on such a connection goes
+to the real server directly, from your own address, until that server ends it. *Stop* closes
+them first. Kill ProxiMight only when *Stop* does not work, and close the programs too.
+
 **Before Start and after Stop** nothing is intercepted or blocked. ProxiMight does
 not run as a service, so nothing is protected while Windows starts.
 
@@ -124,8 +129,11 @@ A shared folder, a remote desktop or a game host on this PC cannot be reached th
   broadcast to port 67 that every device on the local network can read;
 - port 53 of the DNS servers Windows is set to, unless *Block DNS lookups by other
   programs* is on;
-- with *Block IPv6 egress* off: neighbour discovery, multicast listener reports and
-  DHCPv6 on the local network, without which IPv6 does not work.
+- the two messages with which IPv6 finds its neighbours on the local network, as ARP does
+  for IPv4. Without them Windows gives up its router after a minute, and connections over
+  IPv6 no longer reach ProxiMight at all;
+- with *Block IPv6 egress* off also router requests, multicast listener reports and DHCPv6
+  on the local network, without which IPv6 does not work for long.
 
 ProxiMight itself may also use the DNS servers when other programs may not. While
 connections are redirected, Windows names the sender of its questions "System", so the

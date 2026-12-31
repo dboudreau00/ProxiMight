@@ -173,9 +173,10 @@ static void add_hole(pmx_posture *p, pmx_hole_kind kind, const pmx_addr *net,
     h->self_only = self_only;
 }
 
-/* Router solicitation, neighbour solicitation and advertisement, and the three
- * multicast listener messages. */
-static const uint16_t kNdTypes[] = {133, 135, 136, 131, 132, 143};
+/* Neighbour solicitation and advertisement, router solicitation, and the three
+ * multicast listener messages. The first two stay open when IPv6 is blocked. */
+static const uint16_t kNdTypes[] = {135, 136, 133, 131, 132, 143};
+#define ND_ALWAYS 2
 
 pmx_status pmx_posture_build(const pmx_fw_endpoint *eps, size_t count,
                              const pmx_lockdown_policy *policy,
@@ -234,20 +235,17 @@ pmx_status pmx_posture_build(const pmx_fw_endpoint *eps, size_t count,
     static const pmx_addr broadcast = {{255, 255, 255, 255}, false};
     add_hole(out, PMX_HOLE_DHCP, &broadcast, 32, PMX_PROTO_UDP, 67, false);
 
-    if (v6) {
-        static const pmx_addr link_local = {{0xFE, 0x80}, true};
-        static const pmx_addr link_multicast = {{0xFF, 0x02}, true};
-        for (size_t t = 0; t < PMX_ARRAY_LEN(kNdTypes); t++) {
-            add_hole(out, PMX_HOLE_ND, &link_multicast, 16, PMX_PROTO_ICMPV6,
-                     kNdTypes[t], false);
-            add_hole(out, PMX_HOLE_ND, &link_local, 10, PMX_PROTO_ICMPV6,
-                     kNdTypes[t], false);
-            for (size_t i = 0; i < facts->onlink6_count; i++) {
-                add_hole(out, PMX_HOLE_ND, &facts->onlink6[i].net,
-                         facts->onlink6[i].len, PMX_PROTO_ICMPV6, kNdTypes[t],
-                         false);
-            }
+    static const pmx_addr link_local = {{0xFE, 0x80}, true};
+    static const pmx_addr link_multicast = {{0xFF, 0x02}, true};
+    for (size_t t = 0; t < (v6 ? PMX_ARRAY_LEN(kNdTypes) : ND_ALWAYS); t++) {
+        add_hole(out, PMX_HOLE_ND, &link_multicast, 16, PMX_PROTO_ICMPV6, kNdTypes[t], false);
+        add_hole(out, PMX_HOLE_ND, &link_local, 10, PMX_PROTO_ICMPV6, kNdTypes[t], false);
+        for (size_t i = 0; i < facts->onlink6_count; i++) {
+            add_hole(out, PMX_HOLE_ND, &facts->onlink6[i].net, facts->onlink6[i].len,
+                     PMX_PROTO_ICMPV6, kNdTypes[t], false);
         }
+    }
+    if (v6) {
         static const pmx_addr dhcp_servers = {
             {0xFF, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2}, true};
         add_hole(out, PMX_HOLE_ND, &dhcp_servers, 128, PMX_PROTO_UDP, 547, false);

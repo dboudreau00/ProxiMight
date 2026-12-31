@@ -45,6 +45,8 @@ ALLOWED = {
 # Not judged: the switch is off, or just being thrown.
 FREE = {"open", "engaging"}
 ND, MLD = {131, 132, 133, 135, 136, 143}, {131, 132, 143}
+# What finds the neighbours, as ARP does. Allowed in every phase, on the link only.
+NEIGHBOUR = {135, 136}
 
 class Unreadable(Exception):
     pass
@@ -119,7 +121,7 @@ def judge(phase, what, payload):
     if phase == "nodns" and what == ("udp", DNS, 53):
         what = what + (asked_name(payload),)
         ok = what[3] == "proxy-b.lab.test"
-    if phase == "v6" and what[0] == "icmp6" and what[2] in ND:
+    if what[0] == "icmp6" and what[2] in (ND if phase == "v6" else NEIGHBOUR):
         ip = ipaddress.ip_address(what[1])
         ok = ip.is_link_local or what[1].startswith("ff02:") or ip in ipaddress.ip_network("fd77::/64")
     if phase == "v6" and what == ("udp", "ff02::1:2", 547):

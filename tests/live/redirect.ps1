@@ -487,6 +487,15 @@ try {
     $l = Start-Live "$ProxyA --rule `"app=curl.exe|do=A`" --default direct"; $sab = Saboteur 1; $null = Get-Seen $Curl "http://$Alpha/" @('-m', '1'); $sent = Sabotaged $sab; Stop-Live $l; $w = Recorded 'strict'
     Check '12e control: without the kill switch the unchanged copies do arrive' (-not $w.Clean -and $w.Said -match [regex]::Escape($Alpha)) "$sent copies; $($w.Said)"
 
+    # Windows has forgotten its IPv6 router and has to ask for it while IPv6 is blocked.
+    # It did not get an answer in 3.0.0, and no program reached its proxy over IPv6 then.
+    Record
+    $l = Start-Live "$ProxyA $ProxyB --rule `"app=curl.exe|do=A`" --default direct --lockdown closed --verify-first --check alpha.lab.test:80"
+    $null = Wait-Blocking $l; netsh interface ipv6 delete neighbors | Out-Null
+    $o = Get-Seen $Other "http://[$Alpha6]/" @('-m', '3'); $v6 = @(1..3 | ForEach-Object { Get-Seen $Curl "http://[$Alpha6]/"; Start-Sleep -Milliseconds 700 })
+    $left = "$(netsh interface ipv6 show neighbors | Select-String '^fd77::1 ')" -replace '\s+', ' '; Stop-Live $l; $w = Recorded
+    Check '12i the IPv6 router is found again although IPv6 is blocked' ($o -like 'nothing*' -and @($v6 | Where-Object { $_ -notin $Me6 -and $_ -notlike 'nothing*' }).Count -eq 3 -and $w.Clean -and $w.Said -match 'icmp6 \S+ 135') "other.exe: $o; curl seen from $($v6 -join ', '); router: $left; $($w.Said)"
+
     # The main proxy is down: the switch stays on and another proxy still carries.
     Ctl 'down/A' | Out-Null; Record
     $l = Start-Live "$ProxyA $ProxyB --rule `"app=curl.exe|do=B`" --default direct --lockdown closed --verify-first --check alpha.lab.test:80"
