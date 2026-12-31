@@ -5,12 +5,15 @@ set(PMX_CORE_SOURCES
     pmx_error.c
     pmx_log.c
     pmx_net.c
+    pmx_stream.c
+    pmx_tls.c
     pmx_thread.c
     pmx_procinfo.c
     pmx_socks.c
     pmx_http_connect.c
     pmx_proxy.c
     pmx_rule.c
+    pmx_ruleset.c
     pmx_chain.c
     pmx_profile.c
     pmx_protect.c
@@ -19,13 +22,21 @@ set(PMX_CORE_SOURCES
     pmx_netpath.c
     pmx_vpn.c
     pmx_vpn_run.c
+    pmx_ovpn.c
     pmx_proc.c
     pmx_lockdown.c
+    pmx_posture.c
+    pmx_hostwatch.c
+    pmx_dnsclient.c
     pmx_relay.c
     pmx_nat.c
     pmx_engine.c
     pmx_export.c
     pmx_uistate.c
+    pmx_dnsmap.c
+    pmx_ip.c
+    pmx_fs.c
+    pmx_history.c
 )
 
 # Redirection / firewall backends. The stub is always built and is the default;
@@ -36,6 +47,12 @@ set(PMX_BACKEND_SOURCES
 if(WIN32)
     list(APPEND PMX_BACKEND_SOURCES
         ${CMAKE_CURRENT_SOURCE_DIR}/../backend/windows/backend_windivert.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/../backend/windows/pmx_windivert_ask.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/../backend/windows/pmx_windivert_load.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/../backend/windows/pmx_windivert_packet.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/../backend/windows/pmx_windivert_reports.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/../backend/windows/pmx_windivert_service.c
+        ${CMAKE_CURRENT_SOURCE_DIR}/../backend/windows/pmx_windivert_system.c
         ${CMAKE_CURRENT_SOURCE_DIR}/../backend/windows/firewall_wfp.c
     )
 elseif(APPLE)
@@ -50,6 +67,7 @@ add_library(pmx::core ALIAS proximight_core)
 
 target_include_directories(proximight_core
     PUBLIC  ${CMAKE_SOURCE_DIR}/include
+            ${PMX_GENERATED_INCLUDE_DIR}   # pmx_version.h
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
             ${cjson_SOURCE_DIR}   # cJSON.h (target's interface include dir isn't reliable across versions)
 )
@@ -59,8 +77,13 @@ target_link_libraries(proximight_core PRIVATE pmx::cjson)
 # Platform networking / firewall system libs.
 if(WIN32)
     # ws2_32/iphlpapi: sockets + per-app attribution. crypt32: DPAPI (at-rest
-    # profile sealing in pmx_protect.c).
-    target_link_libraries(proximight_core PUBLIC ws2_32 iphlpapi crypt32)
+    # profile sealing in pmx_protect.c) and certificate checks. secur32: Schannel,
+    # the TLS used towards HTTPS proxies (pmx_tls.c). bcrypt: random DNS query ids,
+    # passwords for OpenVPN's control port, and the hash of the WinDivert files.
+    target_link_libraries(proximight_core PUBLIC ws2_32 iphlpapi crypt32 secur32 bcrypt)
+
+    # normaliz: xn-- names in host patterns (pmx_rule.c). Part of Windows.
+    target_link_libraries(proximight_core PUBLIC normaliz)
 
     # --- Real kill-switch enforcement via WFP --------------------------------
     # fwpuclnt ships with the Windows SDK, so unlike WinDivert there is nothing
@@ -76,68 +99,8 @@ if(WIN32)
         message(STATUS "WFP kill switch disabled -> lockdown uses the stub firewall")
     endif()
 
-    # --- Optional: WinDivert SDK (real per-app connection monitoring) --------
-    # We deliberately do NOT bundle the driver: you supply and verify your own
-    # copy. Drop the SDK under third_party/windivert (or point PMX_WINDIVERT_DIR
-    # at it) and re-run CMake. See docs/SETUP-WINDIVERT.md.
-    set(PMX_WINDIVERT_DIR "${CMAKE_SOURCE_DIR}/third_party/windivert"
-        CACHE PATH "Root of an extracted WinDivert SDK")
-    # Accept every layout a WinDivert zip actually arrives in, and every dir a
-    # user plausibly points PMX_WINDIVERT_DIR at. The official release keeps the
-    # header in include/ and the .lib in x64/, so pointing at the x64 dir (which
-    # SETUP-WINDIVERT.md used to suggest) found the library, missed the header,
-    # and fell silently back to the stub backend — the least helpful possible
-    # failure. The `..` hints cover exactly that case.
-    find_path(WINDIVERT_INCLUDE_DIR windivert.h
-        HINTS "${PMX_WINDIVERT_DIR}"
-              "${PMX_WINDIVERT_DIR}/include"
-              "${PMX_WINDIVERT_DIR}/x64"
-              "${PMX_WINDIVERT_DIR}/.."
-              "${PMX_WINDIVERT_DIR}/../include"
-        NO_DEFAULT_PATH)
-    find_library(WINDIVERT_LIBRARY NAMES WinDivert
-        HINTS "${PMX_WINDIVERT_DIR}" "${PMX_WINDIVERT_DIR}/x64"
-              "${PMX_WINDIVERT_DIR}/lib" "${PMX_WINDIVERT_DIR}/lib/x64"
-        NO_DEFAULT_PATH)
-
-    if(WINDIVERT_INCLUDE_DIR AND WINDIVERT_LIBRARY)
-        message(STATUS "WinDivert SDK found -> real per-app monitoring enabled")
-        message(STATUS "  include: ${WINDIVERT_INCLUDE_DIR}")
-        message(STATUS "  library: ${WINDIVERT_LIBRARY}")
-        target_include_directories(proximight_core PRIVATE ${WINDIVERT_INCLUDE_DIR})
-        target_link_libraries(proximight_core PRIVATE ${WINDIVERT_LIBRARY})
-        target_compile_definitions(proximight_core PRIVATE PMX_HAVE_WINDIVERT)
-
-        # WinDivert.dll and WinDivert64.sys must sit next to the executable.
-        get_filename_component(_wd_libdir "${WINDIVERT_LIBRARY}" DIRECTORY)
-        foreach(_wd_file WinDivert.dll WinDivert64.sys WinDivert32.sys)
-            if(EXISTS "${_wd_libdir}/${_wd_file}")
-                file(COPY "${_wd_libdir}/${_wd_file}"
-                     DESTINATION "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
-                message(STATUS "  staged ${_wd_file} next to the executable")
-            endif()
-        endforeach()
-    else()
-        # Say WHICH half is missing. Finding one and not the other used to look
-        # identical to finding neither, which sent people hunting through a
-        # directory that was fine.
-        if(WINDIVERT_LIBRARY AND NOT WINDIVERT_INCLUDE_DIR)
-            message(WARNING
-                "WinDivert: found ${WINDIVERT_LIBRARY} but NOT windivert.h. "
-                "Point PMX_WINDIVERT_DIR at the EXTRACTED ROOT of the SDK (the "
-                "folder containing include/ and x64/), not at x64/ itself. "
-                "Falling back to the stub backend.")
-        elseif(WINDIVERT_INCLUDE_DIR AND NOT WINDIVERT_LIBRARY)
-            message(WARNING
-                "WinDivert: found windivert.h in ${WINDIVERT_INCLUDE_DIR} but no "
-                "WinDivert.lib. Make sure you extracted the x64 build. Falling "
-                "back to the stub backend.")
-        else()
-            message(STATUS "WinDivert SDK not found -> using the stub backend "
-                           "(see docs/SETUP-WINDIVERT.md to enable real monitoring)")
-        endif()
-        message(STATUS "  looked under: ${PMX_WINDIVERT_DIR}")
-    endif()
+    # WinDivert is loaded at run time from beside the program, never linked and never
+    # bundled: one executable works with and without it. Nothing to find or link here.
 elseif(APPLE)
     target_link_libraries(proximight_core PUBLIC "-framework CoreFoundation")
 endif()

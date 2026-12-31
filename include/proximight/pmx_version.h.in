@@ -1,0 +1,11 @@
+/* Generated from project(VERSION) in the top CMakeLists.txt. Do not edit.
+ * Also read by the resource compiler, so macros only. */
+#ifndef PROXIMIGHT_PMX_VERSION_H
+#define PROXIMIGHT_PMX_VERSION_H
+
+#define PMX_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define PMX_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define PMX_VERSION_PATCH @PROJECT_VERSION_PATCH@
+#define PMX_VERSION_STRING "@PROJECT_VERSION@"
+
+#endif /* PROXIMIGHT_PMX_VERSION_H */

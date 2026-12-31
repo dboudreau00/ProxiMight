@@ -1,17 +1,47 @@
 /*
- * proximight.rc — Win32 resources for the application executable.
+ * proximight.rc: the icon and version block of proximight.exe.
  *
- * The ICON resource is what Explorer, shortcuts and the taskbar's pinned entry
- * use for proximight.exe itself. It is a different mechanism from the window
- * icon: that one is rasterized at run time from the same geometry by
- * gui_icon_chain_rgba() and applied with glfwSetWindowIcon(). Both draw the
- * interlocked chain-link brand mark, so they stay visually consistent.
+ * The icon here is what Explorer, shortcuts and a pinned taskbar entry show. The
+ * window icon is separate: gui_icon_chain_rgba() draws it at run time.
  *
- * Icon id 1: the shell picks the ICON resource with the lowest id for the file's
- * own icon, so keep this first.
- *
- * The path is relative to THIS file's directory (rc.exe resolves it that way),
- * and forward slashes are used so it needs no escaping.
+ * The manifest is not here on purpose. proximight.manifest.in goes through the
+ * linker step, and a second copy would give the exe two conflicting ones.
  */
+#include <winver.h>
+#include "proximight/pmx_version.h"
 
-1 ICON "../../assets/icons/proximight.ico"
+/* The shell uses the icon with the lowest id, so this one stays first. */
+1 ICON "../../assets/icons/proximight-mint-violet.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION    PMX_VERSION_MAJOR,PMX_VERSION_MINOR,PMX_VERSION_PATCH,0
+PRODUCTVERSION PMX_VERSION_MAJOR,PMX_VERSION_MINOR,PMX_VERSION_PATCH,0
+FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+#ifdef PMX_RC_DEBUG
+FILEFLAGS      VS_FF_DEBUG
+#else
+FILEFLAGS      0
+#endif
+FILEOS         VOS_NT_WINDOWS32
+FILETYPE       VFT_APP
+FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0" /* US English, Unicode */
+        BEGIN
+            VALUE "CompanyName",      "elemosecurity"
+            VALUE "FileDescription",  "ProxiMight"
+            VALUE "FileVersion",      PMX_VERSION_STRING
+            VALUE "InternalName",     "proximight"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 elemosecurity. MIT License."
+            VALUE "OriginalFilename", "proximight.exe"
+            VALUE "ProductName",      "ProxiMight"
+            VALUE "ProductVersion",   PMX_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
