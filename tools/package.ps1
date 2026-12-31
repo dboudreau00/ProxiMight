@@ -5,9 +5,14 @@
     dist/.
 
 .DESCRIPTION
-    dist/ProxiMight-<version>-windows-x64.zip           the download
-    dist/ProxiMight-<version>-windows-x64-symbols.zip   the PDB
-    dist/SHA256SUMS.txt                                 checksums of both
+    dist/ProxiMight-<version>-windows-x64-with-driver.zip   the download, ready to use
+    dist/ProxiMight-<version>-windows-x64.zip               the same without WinDivert
+    dist/ProxiMight-<version>-windows-x64-symbols.zip       the PDB
+    dist/WinDivert-2.2.2-source.zip                         the source its licence asks for
+    dist/SHA256SUMS.txt                                     checksums of them
+
+    WinDivert comes from its own project: the files through get-windivert.ps1, which
+    checks their hashes, and the source at the commit named below. Needs the internet.
 
     Stops at the first problem: uncommitted changes, a TODO(live) marker left in
     the documents, a failed test, a DLL that is not part of Windows, a missing
@@ -156,14 +161,15 @@ function Assert-NoTrace([string]$What, [byte[]]$Bytes) {
     }
 }
 
+# Files of WinDivert are the ones of its project, byte for byte, and say what they say.
 function Assert-FolderClean([string]$Folder) {
-    foreach ($file in Get-ChildItem -LiteralPath $Folder -File) {
+    foreach ($file in Get-ChildItem -LiteralPath $Folder -File | Where-Object Name -notlike 'WinDivert-*') {
         Assert-NoTrace "The name of $($file.Name)" ([Text.Encoding]::UTF8.GetBytes($file.Name))
         Assert-NoTrace $file.Name ([IO.File]::ReadAllBytes($file.FullName))
         if ($file.Extension -ne '.zip') { continue }
         $zip = [IO.Compression.ZipFile]::OpenRead($file.FullName)
         try {
-            foreach ($entry in $zip.Entries) {
+            foreach ($entry in $zip.Entries | Where-Object Name -notlike 'WinDivert*') {
                 $copy = New-Object IO.MemoryStream
                 $in = $entry.Open()
                 try { $in.CopyTo($copy) } finally { $in.Dispose() }
@@ -202,11 +208,21 @@ foreach ($dir in ($fonts | ForEach-Object { Split-Path $_ } | Sort-Object -Uniqu
     foreach ($t in $texts) { $notices += , @("Font: $($t.BaseName)", $t.FullName) }
 }
 $rule = '=' * 78
-$third = "ProxiMight contains the following third-party software.`n`n"
-$third += "WinDivert is not included. get-windivert.ps1 fetches it together with its own`nlicence.`n"
+$third = "ProxiMight contains the following third-party software.`n`n@WINDIVERT@`n"
 foreach ($n in $notices) {
     $third += "`n$rule`n$($n[0])`n$rule`n`n$((Read-Text $n[1]).Trim())`n"
 }
+$withoutDriver = "WinDivert is not included. get-windivert.ps1 fetches it together with its own`nlicence."
+$withDriver = @"
+WinDivert 2.2.2, written by basil, is included: WinDivert.dll and
+WinDivert64.sys, unchanged from its official release. It is a separate work
+under the GNU LGPL version 3 or the GNU GPL version 2, at your choice. The texts are
+in WinDivert-LICENSE.txt. Its source is WinDivert-2.2.2-source.zip on the page this
+download came from, and https://github.com/basil00/WinDivert. ProxiMight loads only
+these two files. To use a changed WinDivert, put its hashes into
+src/backend/windows/pmx_windivert_load.c and build ProxiMight, whose source is at
+https://github.com/dboudreau00/ProxiMight.
+"@
 
 # --- zip ---------------------------------------------------------------------
 
@@ -243,22 +259,53 @@ if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 $stage = Join-Path $dist 'stage'
 New-Item -ItemType Directory -Path $stage | Out-Null
 
+# The text between [with] and [/with] is for the download that has the driver, the one
+# between [without] and [/without] for the other.
+function Select-Text([string]$Text, [string]$Keep, [string]$Drop) {
+    $t = $Text.Replace("`r`n", "`n") -replace "(?s)\[$Drop\]\n.*?\[/$Drop\]\n", '' -replace "\[/?$Keep\]\n", ''
+    if ($t -match '\[/?with(out)?\]') { throw 'The marks in release-package-README.txt do not match.' }
+    return $t
+}
+function New-Download([string]$Path, [bool]$Driver) {
+    $keep, $drop, $windivert = if ($Driver) { 'with', 'without', $withDriver } else { 'without', 'with', $withoutDriver }
+    $readme = (Read-Text (Join-Path $PmxRepo 'release-package-README.txt')).Replace('@VERSION@', $version)
+    Write-CrlfText (Join-Path $stage 'README.txt') (Select-Text $readme $keep $drop)
+    Write-CrlfText (Join-Path $stage 'THIRD-PARTY.txt') $third.Replace('@WINDIVERT@', $windivert)
+    if ($Driver) {
+        $global:LASTEXITCODE = 0
+        & (Join-Path $PSScriptRoot 'get-windivert.ps1') -Destination $stage
+        if ($LASTEXITCODE -ne 0) { throw 'WinDivert could not be fetched.' }
+    }
+    Remove-Item (Join-Path $stage 'SHA256SUMS.txt') -ErrorAction SilentlyContinue
+    $inside = [string[]]@(Get-ChildItem $stage -File | ForEach-Object Name)
+    if (@($inside -like 'WinDivert*').Count -ne $(if ($Driver) { 3 } else { 0 })) { throw "Wrong files for ${Path}: $inside" }
+    [Array]::Sort($inside, [StringComparer]::Ordinal)
+    Write-CrlfText (Join-Path $stage 'SHA256SUMS.txt') (Get-Sums $stage $inside)
+    New-Zip $Path $stage
+}
+
 Copy-Item $exe $stage
-Write-CrlfText (Join-Path $stage 'README.txt') (Read-Text (Join-Path $PmxRepo 'release-package-README.txt')).Replace('@VERSION@', $version)
 Write-CrlfText (Join-Path $stage 'LICENSE.txt') (Read-Text (Join-Path $PmxRepo 'LICENSE'))
-Write-CrlfText (Join-Path $stage 'THIRD-PARTY.txt') $third
 Write-CrlfText (Join-Path $stage 'get-windivert.ps1') (Read-Text (Join-Path $PSScriptRoot 'get-windivert.ps1'))
-$inside = [string[]]@(Get-ChildItem $stage -File | ForEach-Object Name)
-[Array]::Sort($inside, [StringComparer]::Ordinal)
-Write-CrlfText (Join-Path $stage 'SHA256SUMS.txt') (Get-Sums $stage $inside)
-New-Zip (Join-Path $dist "$name.zip") $stage
-$assets = @("$name.zip")
+New-Download (Join-Path $dist "$name.zip") $false
+New-Download (Join-Path $dist "$name-with-driver.zip") $true
+$assets = @("$name-with-driver.zip", "$name.zip")
+
+# The licence of WinDivert wants its source offered in the same place as its files.
+$sourceCommit = '1789526ecfb9ff5397c94f9f54c1a3dc2fb60440' # tag v2.2.2
+$source = Join-Path $dist 'source'
+git -c advice.detachedHead=false clone --quiet --depth 1 --branch v2.2.2 https://github.com/basil00/WinDivert.git $source
+if ($LASTEXITCODE -ne 0) { throw 'The source of WinDivert could not be fetched.' }
+if ((git -C $source rev-parse HEAD) -ne $sourceCommit) { throw 'The source of WinDivert is not the expected commit.' }
+git -C $source archive --format=zip --prefix=WinDivert-2.2.2/ -o (Join-Path $dist 'WinDivert-2.2.2-source.zip') HEAD
+if ($LASTEXITCODE -ne 0) { throw 'The source of WinDivert could not be packed.' }
+Remove-Item -Recurse -Force $source
 
 Remove-Item -Recurse -Force $stage
 New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item $pdb $stage
 New-Zip (Join-Path $dist "$name-symbols.zip") $stage
-$assets += "$name-symbols.zip"
+$assets += "$name-symbols.zip", 'WinDivert-2.2.2-source.zip'
 Remove-Item -Recurse -Force $stage
 
 $sums = Get-Sums $dist $assets

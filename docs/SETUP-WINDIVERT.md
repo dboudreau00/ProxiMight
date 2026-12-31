@@ -2,12 +2,14 @@
 
 Without a driver ProxiMight runs in simulation and does not touch your traffic. To
 see and redirect real connections it needs **WinDivert 2.2.2**, a signed network
-driver from [another project](https://github.com/basil00/WinDivert). It is not in
-the download. You need Windows 10 or 11 x64 and Administrator rights.
+driver from [another project](https://github.com/basil00/WinDivert). You need Windows
+10 or 11 x64 and Administrator rights.
 
 ## 1. Get the driver files
 
-In PowerShell, in the folder with `proximight.exe`:
+The download whose name ends in `with-driver` has them. Unpack it and go on with step 2.
+
+For the one without, in PowerShell, in the folder with `proximight.exe`:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\get-windivert.ps1
@@ -82,8 +84,9 @@ network was back 16 ms after the process was killed.
 ## Security software and Windows driver policy
 
 **Antivirus.** WinDivert is an ordinary tool that malware has also used, so some
-products warn about it or delete it. Compare the hashes above, then decide whether
-to allow the folder. In the lab Microsoft Defender did not react, but it had no internet
+products warn about it, delete it, or block the download that has it. Compare the hashes
+above, then decide whether to allow the folder. The download without the driver only has
+ProxiMight. In the lab Microsoft Defender did not react, but it had no internet
 there and signatures from 2020, so that says little about yours.
 
 **Vulnerable driver blocklist.** Windows 11 refuses drivers on

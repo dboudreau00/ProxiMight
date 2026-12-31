@@ -37,6 +37,7 @@ This is a personal project. There is no bounty and no promised response time.
 
 ## Third-party parts
 
-WinDivert and VPN clients are not included. `get-windivert.ps1` downloads the
-official WinDivert release and checks it against fixed hashes. Report problems in
-WinDivert to [its project](https://github.com/basil00/WinDivert).
+The download with the driver has the official files of WinDivert 2.2.2, unchanged.
+For the other one `get-windivert.ps1` fetches them. Both ways check them against fixed
+hashes, and so does ProxiMight before it loads them. Report problems in WinDivert to
+[its project](https://github.com/basil00/WinDivert). VPN clients are not included.

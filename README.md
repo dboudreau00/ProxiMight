@@ -33,23 +33,23 @@ The program does not notice.
 
 ## Get started
 
-1. Download the zip from the [latest release](https://github.com/dboudreau00/ProxiMight/releases/latest), unpack it
-   into a folder of its own and run `proximight.exe`. There is nothing to install.
+1. Download the zip whose name ends in **`with-driver`** from the
+   [latest release](https://github.com/dboudreau00/ProxiMight/releases/latest), unpack it into a folder of its own and
+   run `proximight.exe`. There is nothing to install.
 
    It opens in **Simulation**. Rules, chains and the kill switch run on made-up connections and your traffic is not
    touched, so you can look around first.
 
-2. For real traffic, fetch the driver. In PowerShell, in that folder:
-
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\get-windivert.ps1
-   ```
-
-   ProxiMight uses [WinDivert](https://github.com/basil00/WinDivert), a signed driver from another project. It is
-   not in the download. The script gets the official release and checks it before it copies anything.
-
-3. Add your proxy, drop a program on the window, and switch from **Simulation** to **Real traffic**. ProxiMight
+2. Add your proxy, drop a program on the window, and switch from **Simulation** to **Real traffic**. ProxiMight
    offers to restart as administrator, which the driver needs.
+
+The driver is [WinDivert](https://github.com/basil00/WinDivert), a signed one from another project. Some security
+software objects to it. Then take the other zip, which does not have it, and fetch the driver when you want real
+traffic. The script checks the official release before it copies anything:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\get-windivert.ps1
+```
 
 The [setup guide](docs/SETUP-WINDIVERT.md) has a first test with one program, and what to do when something is refused.
 
@@ -189,4 +189,5 @@ needed to build. [Building](docs/BUILD.md) has presets, options and the command 
 
 ## License
 
-[MIT](LICENSE). WinDivert (LGPLv3 or GPLv2) is a separate program that you download yourself.
+[MIT](LICENSE). WinDivert is a separate work by basil under the LGPLv3 or GPLv2. The download with the driver has its
+official files, unchanged, and its source is beside every release.

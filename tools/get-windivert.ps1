@@ -5,10 +5,10 @@
     proximight.exe.
 
 .DESCRIPTION
-    ProxiMight needs WinDivert to see real connections and does not include it.
-    This script downloads the release archive from the WinDivert project on
-    GitHub, checks it and both driver files against fixed SHA-256 values, and
-    copies exactly three files:
+    ProxiMight needs WinDivert to see real connections. The download "with-driver"
+    has it already; this script is for the other one, or when the files are gone. It
+    downloads the release archive from the WinDivert project on GitHub, checks it and both
+    driver files against fixed SHA-256 values, and copies exactly three files:
 
         WinDivert.dll   WinDivert64.sys   WinDivert-LICENSE.txt
 
