@@ -1,465 +1,196 @@
 <div align="center">
 
+<img src="assets/proximight-mark.svg" width="128" alt="ProxiMight logo: two interlocking links, mint and violet">
+
 # ProxiMight
 
-<img src="assets/logo.png" width="380" alt="ProxiMight — control your network">
+**Send the apps you choose through the proxies you choose.**
 
-**A per-application proxifier for Windows.**
-Force any app's traffic through the SOCKS/HTTP proxies **you** choose — decided by
-rules you write, per profile — behind a kill-switch designed to fail closed.
+A per-application proxifier for Windows, with a kill switch.
 
-**Prototype:** proxy redirection and the kill switch are written but have not been verified
-on live traffic. Blocking and the proxy clients have. See [What's real, precisely](#whats-real-precisely).
+[![CI](https://github.com/dboudreau00/ProxiMight/actions/workflows/ci.yml/badge.svg)](https://github.com/dboudreau00/ProxiMight/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/dboudreau00/ProxiMight?color=ae9bff)](https://github.com/dboudreau00/ProxiMight/releases/latest)
+[![License](https://img.shields.io/badge/license-MIT-51dabb)](LICENSE)
 
-*C11 core. Dear ImGui front-end. Chain-link by design.*
+[Download](https://github.com/dboudreau00/ProxiMight/releases/latest) ·
+[Get started](#get-started) ·
+[What was tested](#what-was-tested) ·
+[Limits](#limits) ·
+[Build](#build)
 
-[![version](https://img.shields.io/badge/version-2.1.0-blue)](CHANGELOG.md)
-[![audit](https://img.shields.io/badge/external%20audit-none-red)](SECURITY.md)
-[![tests](https://img.shields.io/badge/CTest-17%2F17%20Debug%20%26%20Release-brightgreen)](tests)
-[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-
-<br>
-
-<img src="docs/screenshots/connections.gif" width="820" alt="ProxiMight resolving each application's connection live: Proxy, Direct and Block verdicts appearing per connection">
-
-<sub>Every connection, attributed to its app and resolved live — <b>Proxy</b> (single or via a chain), <b>Direct</b>, or <b>Block</b>.</sub>
+<img src="docs/screenshots/dashboard.png" width="880" alt="Dashboard: a flow map of rule decisions into Proxy, Direct and Block, above a live list of connections">
 
 </div>
 
----
+Most programs have no proxy setting, or ignore the one in Windows. ProxiMight works below them: it looks at each
+new connection, asks your rules what to do with it, and sends it through a proxy, lets it go direct, or blocks it.
+The program does not notice.
 
+- **Rules** by program, destination and port. The first match wins.
+- **Proxies:** SOCKS5, SOCKS4 and 4a, HTTP and HTTPS, with logins. Chain several, or let one stand in for another.
+- **Kill switch:** nothing leaves the PC except to your proxies.
+- **The truth per connection:** what the rules decided, and what really happened to it.
 
+> [!IMPORTANT]
+> Versions up to 2.1.0 said that they block real connections. They did not: the driver could never be opened.
+> 3.0.0 is the first version that works on real traffic. Please update.
 
-## Contents
+## Get started
 
-- [What it is](#what-it-is) · [What's real, precisely](#whats-real-precisely)
-- [The interface](#the-interface) — [Dashboard](#dashboard) · [Connections](#connections) · [Rules](#rules) · [Proxies](#proxy-servers) · [Chains](#proxy-chains) · [Checker](#proxy-checker--network-path) · [VPN](#vpn-tunnels) · [Lockdown](#lockdown--the-kill-switch) · [Settings](#settings)
-- [Living in it](#living-in-it) · [How it works](#how-it-works) · [Build](#build) · [Real traffic](#seeing-real-traffic)
-- [Security posture](#security-posture) · [Layout](#layout) · [Roadmap](#roadmap) · [License](#license)
+1. Download the zip from the [latest release](https://github.com/dboudreau00/ProxiMight/releases/latest), unpack it
+   into a folder of its own and run `proximight.exe`. There is nothing to install.
 
----
+   It opens in **Simulation**. Rules, chains and the kill switch run on made-up connections and your traffic is not
+   touched, so you can look around first.
 
-## What it is
+2. For real traffic, fetch the driver. In PowerShell, in that folder:
 
-An open re-imagining of [Proxifier](https://www.proxifier.com/): a desktop utility
-that forces network applications — even ones with no proxy support of their own —
-through proxies chosen by **per-profile rules**.
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\get-windivert.ps1
+   ```
 
-| | |
-|---|---|
-| **Proxy servers** | HTTP CONNECT, SOCKS4, SOCKS4a, SOCKS5, with per-server auth. *HTTPS-to-proxy is declared but returns `UNSUPPORTED` — it needs a TLS library.* |
-| **Rules** | Match on application, target host and port. Ordered, **first match wins**, with a Default rule. Drag to reorder. Act `Proxy` / `Direct` / `Block`. |
-| **Chains** | **Sequential** chains tunnel hop by hop, each handshake riding *inside* the tunnel the previous hop established. **Redundancy** chains are a set of alternatives, and now pick the first one the health watcher has not marked down. |
-| **Checker** | Reachability, proxy handshake, latency, ICMP ping, optional egress IP, and per-hop checks for every chain. |
-| **Network path** | MTR-style traceroute with per-hop loss / best / avg / worst. **No Administrator required.** |
-| **VPN tunnels** | Import OpenVPN `.ovpn` and WireGuard `.conf` as the overarching tunnel. ProxiMight reads them to allowlist the endpoint in lockdown — it **never copies your keys**. |
-| **Lockdown** | A fail-closed kill switch: if the proxy path dies, everything else is blocked. Per-profile policy, hysteresis, DNS and IPv6 leak guards. |
-| **Profiles** | Everything above saves to a `.pmxprofile`, **sealed at rest** with DPAPI on Windows so proxy credentials never touch disk in cleartext. |
+   ProxiMight uses [WinDivert](https://github.com/basil00/WinDivert), a signed driver from another project. It is
+   not in the download. The script gets the official release and checks it before it copies anything.
 
-> **This tool does not add encryption.** A proxy is not a VPN. ProxiMight steers
-> traffic to proxies you configure; the privacy you get is the privacy those
-> proxies provide. See [`docs/PRIVACY-SECURITY.md`](docs/PRIVACY-SECURITY.md).
+3. Add your proxy, drop a program on the window, and switch from **Simulation** to **Real traffic**. ProxiMight
+   offers to restart as administrator, which the driver needs.
 
-## What's real, precisely
+The [setup guide](docs/SETUP-WINDIVERT.md) has a first test with one program, and what to do when something is refused.
 
-The honest ledger. "Real" means it has been *observed* working, not merely written.
+<img src="docs/screenshots/setup.png" width="720" alt="Choosing between simulation and real traffic, with the missing driver files named">
 
-| Capability | State | Notes |
-|---|:--:|---|
-| Per-app attribution | ✅ **real** | Exact owning PID from WinDivert's socket layer, image name via the TCP table |
-| **Blocking** | ✅ **real** | A `Block` rule drops the connect; the app sees it fail |
-| Rule / chain / lockdown engine | ✅ **real** | Unit-tested; drives every backend identically |
-| Proxy protocol clients | ✅ **real** | SOCKS5 verified end-to-end over a real socket; a two-hop chain proven through two real SOCKS5 servers |
-| Ping + MTR | ✅ **real** | Verified against a live 6-hop trace with a 100 %-loss hop flagged |
-| VPN config ingestion | ✅ **real** | Both parsers tested, including config-injection resistance |
-| Profile sealed at rest | ✅ **real** | DPAPI; legacy plaintext migrates on first load |
-| **Proxy redirection** | 🔴 **written, unproven** | The NAT-to-relay rewrite has never been observed on the wire. Fails closed. |
-| **Kill-switch enforcement** | 🟠 **written, unverified** | Real WFP filters (default-deny + allowlist, dynamic session). The refusal path is verified — unelevated it reports "traffic is NOT being blocked" — but **no filter has ever been installed**, because that needs Administrator and blocks the machine's egress. |
-| Failover | 🟠 **built, not observed** | Redundancy chains route around a proxy the health watcher rates down; `Fail to backup` reports failing-over while a healthy alternative exists and blocks when none does, keeping the firewall engaged throughout. Covered by unit tests, but never watched end-to-end against a genuinely dead proxy — which is what "real" means in this table. |
-| HTTPS-to-proxy · IPv6 · UDP | 🔴 **refused** | Returned as `UNSUPPORTED` or failed closed rather than approximated |
-| macOS | ⚪ **scaffolding** | Never compiled |
+## The app
 
----
+### Drop a program, get a rule
 
-## The interface
+Drop one or more programs or shortcuts on the window. The dialog says which rule catches the program today and whether
+the new one would ever get a turn. Nothing changes until you press **Create rule**.
 
-Nine panels, light and dark, DPI-aware, custom chain-link iconography, and a native
-title bar tinted to match. The dark theme is an "ink and cyan" system — a
-three-stop background gradient, translucent glass cards with a 1px top highlight,
-`#22d3ee` accents with soft glows, live pulse rings, and a dense 10–13px type scale
-with real monospace columns for times, hosts and ports. Every shot below is the
-current build on the built-in **simulated backend**, so all of it runs with **no
-driver installed**.
-
-### Dashboard
-
-Four stat cards with delta chips and per-second sparklines fed by the engine's own
-flow tallies, the live connections table, and a `tail -f`-style system log strip
-whose subsystem column comes from the engine's own `[tag]` prefixes — plus the
-honesty banner that never goes away while redirection is unproven.
-
-<img src="docs/screenshots/dashboard.png" width="880" alt="ProxiMight dashboard: flow counters with sparklines, engine overview, recent activity, and the simulated-backend warning">
-
-<details>
-<summary><b>Light theme</b></summary>
-
-<img src="docs/screenshots/dashboard-light.png" width="880" alt="The same dashboard in the light theme">
-
-</details>
-
-### Connections
-
-Every connection as it happens: when, the owning application, where it was going,
-and the verdict your rules produced. Filter live by substring or verdict, then
-**Copy** or **Export CSV** exactly the rows you are looking at.
-
-<img src="docs/screenshots/connections.png" width="880" alt="Live connections table with time, app, target, colored verdict pills, route and deciding rule">
-
-<details>
-<summary><b>Light theme</b></summary>
-
-<img src="docs/screenshots/connections-light.png" width="880" alt="The same connections view in the light theme">
-
-</details>
-
-> Exports are RFC 4180-escaped **and** formula-guarded: a field starting `=`, `+`,
-> `-` or `@` gets an apostrophe, because an application can legally be named
-> `=WEBSERVICE(…).exe` and a spreadsheet would otherwise evaluate it.
-> `--dump-events=<path>` writes the same CSV on exit for scripting.
+<img src="docs/screenshots/new-rule.png" width="720" alt="New app rule: scope, destination, ports, action, proxy and position">
 
 ### Rules
 
-The heart of it. Ordered, first-match-wins, drag the handle to reorder. Match by
-application, host pattern and port spec; act `Proxy`, `Direct` or `Block`. A `Proxy`
-rule targets either a single proxy or a whole chain, and **Duplicate** clones one in
-place — inserted directly after the original, where first-match-wins keeps it inert
-until you edit it, so duplicating never silently re-routes anything.
+Drag to reorder. A rule that can never match is marked. **Try a connection** answers what would happen to a program,
+destination and port, with the same code that decides about real connections. Every edit can be undone.
 
-<img src="docs/screenshots/rules.png" width="880" alt="Proxification rules table: ordered rules matching apps, hosts and ports to Proxy, Block and Direct actions">
+<img src="docs/screenshots/rules.png" width="880" alt="Rules in order with their apps, destinations and actions, an editor, and a tester">
 
-<details>
-<summary><b>Light theme</b></summary>
+Destinations can be names (`*.example.com`) or addresses (`10.*`). A pattern for addresses never matches a name, so a
+site called `10.something.example` cannot slip through your local network rule.
 
-<img src="docs/screenshots/rules-light.png" width="880" alt="The same rules table in the light theme">
+### Connections
 
-</details>
+Verdict and result are separate columns. A connection can be meant for a proxy and still fail, and then it says so:
+*Tunneled*, *Failed*, *Blocked, kill switch*, *Leaked direct*. Filter, copy or export what you see as CSV.
 
-**Test a connection** answers *"what would actually happen to `chrome.exe` →
-`142.250.74.36:443`?"* using the very resolver the engine runs — and it tells you
-which way an unresolvable chain would fail, based on the policy the engine has
-**actually latched**, not the one sitting in the profile:
+<img src="docs/screenshots/connections.png" width="880" alt="Connections with time, app, destination, verdict and result: tunneled, blocked, and blocked by the kill switch">
+
+### Proxies and chains
 
 <table>
 <tr>
-<td width="50%"><img src="docs/screenshots/tester-failclosed.png" alt="The rule tester under fail-closed lockdown, reporting that the connection would be blocked"></td>
-<td width="50%"><img src="docs/screenshots/tester-failopen.png" alt="The rule tester under fail-open lockdown, warning in red that the connection would go out direct and unproxied"></td>
-</tr>
-<tr>
-<td align="center"><sub>Lockdown <b>fail closed</b> — the flow is blocked.</sub></td>
-<td align="center"><sub>Lockdown <b>fail open</b> — it leaks out <b>direct</b>, and says so.</sub></td>
+<td width="50%"><img src="docs/screenshots/proxies.png" alt="Proxy servers with type, address, login and a test button"></td>
+<td width="50%"><img src="docs/screenshots/chains.png" alt="A chain of two proxies in order"></td>
 </tr>
 </table>
 
-> **Host-*name* patterns cannot match on the WinDivert backend.** The OS hands it a
-> numeric address — the application already resolved the name — so `*.example.com`
-> never fires. ProxiMight **warns you per rule** instead of failing silently. Use IP
-> patterns there.
+In a **sequential** chain each hop is reached through the one before it. If a hop is missing or off, the connection is
+refused instead of taking a shorter way. A **redundancy** chain uses the first proxy that works. For an HTTPS proxy the
+certificate is checked, and there is no switch to skip that.
 
-### Proxy servers
+### Kill switch
 
-SOCKS4/4a/5 and HTTP CONNECT, per-server credentials, and a one-click Test that
-reports reachability, handshake and latency.
+<img src="docs/screenshots/lockdown.png" width="880" alt="Lockdown: which traffic may leave the PC, options while blocking, and how proxies are checked">
 
-<img src="docs/screenshots/proxies.png" width="880" alt="Proxy server editor with type, host, port and authentication">
+While it is on, the PC reaches your proxies and nothing else, also between two attempts to reconnect. It uses filters
+in Windows that end with the process, so a crash never leaves you locked out. If the filters cannot be set, the page
+says that nothing is blocked.
 
-### Proxy chains
+DNS lookups by other programs are still allowed unless you block them, and the page says so while it applies.
 
-Route through several proxies in sequence — each handshake performed *inside* the
-tunnel the previous hop established, which is what makes a chain a chain rather
-than a list. Reorder or remove hops freely.
+Before the first real start ProxiMight shows which proxies answer and what the kill switch will do:
 
-<img src="docs/screenshots/chains.png" width="880" alt="Proxy chain editor showing a two-hop sequential chain and a redundancy set">
+<img src="docs/screenshots/review.png" width="720" alt="Review before a real start: a proxy that does not answer, and a warning that the PC will have no connection">
 
-> Chain resolution is **all or nothing**. If any hop is missing or disabled the flow
-> fails closed rather than going out through fewer hops than you asked for —
-> under-proxying misrepresents your protection, which is worse than not proxying.
+### Checker, VPN, settings
 
-### Proxy checker & network path
+<table>
+<tr>
+<td width="33%"><img src="docs/screenshots/checker.png" alt="Proxy checker with reachability, handshake time and a network path"></td>
+<td width="33%"><img src="docs/screenshots/vpn.png" alt="VPN tunnels imported from configuration files"></td>
+<td width="33%"><img src="docs/screenshots/settings.png" alt="Settings in the light theme"></td>
+</tr>
+</table>
 
-Reachability, handshake cost, latency and ICMP ping side by side — plus an MTR-style
-path with per-hop loss, so you can see *where* a route degrades. No admin needed.
+The checker shows where a proxy path fails. VPN tunnels are started through the OpenVPN or WireGuard client you have
+installed, and the kill switch keeps their servers reachable. ProxiMight never copies your keys.
 
-<img src="docs/screenshots/checker.png" width="880" alt="Proxy checker results with ping and handshake columns, and an MTR-style network path table">
+There is a dark and a light theme.
 
-> ICMP and traceroute leave your machine **directly** — they cannot traverse a
-> proxy. A clean hop list is a diagnostic, never proof that your traffic is private.
-> The UI says so.
+<img src="docs/screenshots/dashboard-light.png" width="880" alt="The dashboard in the light theme">
 
-### VPN tunnels
+<sub>The pictures show the 3.0.0 program: connections, lockdown and checker with real traffic in the lab, the others
+with sample data.</sub>
 
-Import an OpenVPN `.ovpn` or WireGuard `.conf` as the overarching tunnel your proxy
-rules ride inside. ProxiMight parses endpoints, DNS, MTU and routing to allowlist
-the tunnel in lockdown, and can start and stop the **vendor client** for you.
+## What was tested
 
-<img src="docs/screenshots/vpn.png" width="880" alt="VPN tunnels panel showing an imported WireGuard configuration, detected clients and the exact bring-up command">
+Interception and the kill switch were tested in an isolated lab: Windows 11 on one side, proxies and web servers on
+the other, which wrote down who connected and recorded the packets.
 
-> **Key material is never copied.** The parser records only *that* a `PrivateKey`,
-> `PresharedKey` or inline `<key>` block is present, plus the path to your original
-> file — which is what gets handed to the vendor client. A test byte-scans the
-> parsed struct to prove no secret ever enters it.
+| | Result |
+|---|---|
+| Proxy, direct and block per program, IPv4 and IPv6 | Each program went its own way. Not one packet of a blocked one left |
+| The proxy dies, or interception ends by itself, during transfers | Not one packet went direct |
+| Programs that take over each other's ports, 921,600 times | Not one packet under the wrong rule |
+| Kill switch against TCP, UDP, ping, IPv6, DNS, broadcast and tunnels | Only the allowed proxies on the wire |
+| ProxiMight is killed in the middle of 5 transfers | 1 to 3 packets went direct. The network works again at once |
+| 100 connections at once | All answered, all through the proxy |
+| 200 MB download | 184 to 301 MB/s through a proxy, 222 to 334 direct, 413 to 870 without ProxiMight |
 
-### Lockdown — the kill switch
+All 318 checks passed on the code of 3.0.0. [What exactly, and what not](docs/PRIVACY-SECURITY.md#what-was-tested).
 
-A fail-closed posture: while armed, only the proxy endpoints and loopback may leave
-the machine. If the proxy path goes unhealthy, everything else is blocked so nothing
-leaks direct. Hysteresis stops it flapping.
+The [lab scripts](tests/live/README.md) are in the repository, so you can repeat it. No outside party has audited
+ProxiMight. If a leak would put you in danger, do not rely on it alone.
 
-<img src="docs/screenshots/lockdown.png" width="880" alt="Lockdown panel with policy modes, DNS and IPv6 leak guards, and hysteresis settings">
+## Limits
 
-> 🟠 **The WFP filters are written but have never been installed.** Lockdown now
-> builds a real default-deny posture — a blanket block at
-> `ALE_AUTH_CONNECT_V4/V6`, with permits for loopback and each allowlisted
-> endpoint — in a **dynamic** WFP session, so every rule disappears the instant
-> the process exits, crashes or is killed. What is verified is the *refusal*
-> path: unelevated, `FwpmEngineOpen` is denied and lockdown reports
-> "Failed open — leaking" instead of claiming protection. Actually engaging
-> needs Administrator and cuts the machine's egress, so it is a
-> you-drive-it test. macOS still needs `pf` plus root.
->
-> The leak policy is **latched when you press Start**. Change the mode while the
-> engine runs and the panel tells you it is not in force yet, rather than implying
-> protection you do not have.
+- **It is not a VPN.** It adds no encryption. The proxy sees where you connect.
+- **UDP cannot go through a proxy.** A rule that says so refuses it. Browsers then use TCP instead of QUIC.
+- **DNS lookups go to your normal DNS server**, not through the proxy.
+- **Rules on names** need the DNS of Windows. With DNS over HTTPS inside the browser, use a rule for the program or
+  for addresses.
+- **Connections that were open before you press Start** are not moved. Restart the program.
+- **Security software** may warn about WinDivert, because malware has used it too.
+- Windows 10 and 11, 64-bit. Tested on Windows 11 in a virtual machine, not on Windows 10. The macOS files have never
+  been compiled.
+- `proximight.exe` is not signed, so Windows names the publisher as unknown.
 
-### Settings
-
-Profile management, demo traffic, start-on-launch, minimize-to-tray, checker
-defaults, backend selection, vendor VPN client paths, a shortcut reference, and an
-**Open data folder** button.
-
-<img src="docs/screenshots/settings.png" width="880" alt="Settings panel: profile, general options including autostart and tray, and keyboard shortcuts">
-
----
-
-## Living in it
-
-Small things, because a tool you leave running all day should not fight you.
-
-- **System tray** — Show / Start–Stop / Quit, a tooltip that mirrors the engine, and
-  an optional *minimize to tray*. Hidden, it keeps pumping the engine but stops
-  drawing. The icon survives an Explorer restart, even elevated.
-- **It remembers itself** — theme, panel, window size and position, auto-scroll and
-  the tray preference persist in a plain `ui.json` beside the profile. A position on
-  a monitor you have since unplugged is discarded rather than restoring off-screen.
-- **Keyboard** — `Ctrl+S` save · `Ctrl+1`…`Ctrl+9` sections · `Ctrl+P` start/stop ·
-  `Ctrl+Q` quit.
-- **The title bar tells the truth** — it reads *"ProxiMight — proxifying"* only while
-  the engine is actually running.
-
-`ui.json` is deliberately **not** part of the profile: the profile is portable,
-sealed policy, this is machine-local convenience. Keeping them apart means your
-window survives a profile swap, and still loads when the profile cannot be read.
-
----
-
-## How it works
-
-Two layers. The **engine** is portable C with no UI and no platform assumptions; the
-**backend** is a swappable implementation of how traffic is actually intercepted.
-
-```mermaid
-flowchart LR
-    subgraph BE["Backend (swappable)"]
-        STUB["stub<br/>demo traffic"]
-        WD["WinDivert<br/>real per-app"]
-    end
-    subgraph CORE["Portable C engine"]
-        RULES["Rules<br/>first match wins"]
-        CHAIN["Chain resolve<br/>all-or-nothing"]
-        LOCK["Lockdown<br/>state machine"]
-    end
-    RELAY["Local relay<br/>SOCKSifier"]
-    PROXY["Your proxy<br/>/ chain"]
-
-    BE -->|flow + owning PID| RULES
-    RULES --> CHAIN
-    RULES --> LOCK
-    CHAIN -->|"PROXY: register src port"| RELAY
-    RELAY -->|handshake per hop| PROXY
-    LOCK -->|allow / block| BE
-```
-
-A proxied connection, end to end:
-
-1. The **socket layer** sees a connect and its owning PID. The engine resolves a
-   verdict from a lock-free snapshot of your profile.
-2. On `PROXY`, the flow's source port is registered with the **relay** and the **NAT
-   table** *before* the SYN is allowed out. If either registration fails, the
-   connection is **blocked** — never allowed out unproxied.
-3. The **network layer** rewrites the flow so both endpoints are loopback, and
-   rewrites replies back so the application still believes it reached the real host.
-   Checksums are recomputed.
-4. The **relay** accepts, walks the chain — each hop's handshake inside the previous
-   hop's tunnel — and splices bytes.
-
-The capture filter is scoped so ProxiMight can never recapture packets it injects,
-and the socket layer skips its own process so the relay's upstream connection can't
-be recursively proxied into itself.
-
-**Threading** is deliberately simple: backends push flows into a bounded, mutex-guarded
-inbox; one pump drains it per frame, so the live profile needs no locks. For verdicts
-a backend needs *now*, the engine republishes an immutable snapshot each pump.
-
-More depth: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
-
----
+More in [Privacy and security](docs/PRIVACY-SECURITY.md).
 
 ## Build
 
-You need a C / C++17 toolchain, **CMake ≥ 3.24**, and internet on the first configure
-so CMake can fetch GLFW, Dear ImGui + cimgui, and cJSON. All three are pinned to an
-exact tag or commit, so a clean configure builds the same thing tomorrow.
+Visual Studio 2022 with *Desktop development with C++*, and Git:
 
-**Windows** — Visual Studio 2022 with *Desktop development with C++*:
-
-```bash
+```powershell
+git clone https://github.com/dboudreau00/ProxiMight C:\src\ProxiMight
+cd C:\src\ProxiMight
 tools/build.ps1
-```
-
-```bash
+tools/test.ps1
 tools/run.ps1
 ```
 
-The script finds VS, enters its developer environment, and configures with the
-VS-bundled CMake + Ninja. Manual builds work from a *Developer PowerShell for VS 2022*:
+The engine is C11 without third-party code except cJSON. The window is Dear ImGui on GLFW and OpenGL. The driver is not
+needed to build. [Building](docs/BUILD.md) has presets, options and the command line.
 
-```bash
-cmake --preset windows-debug && cmake --build --preset windows-debug && ctest --preset windows-debug
-```
-
-Before tagging, build with warnings as errors — the tree is clean at `/W4 /WX`:
-
-```bash
-cmake -S . -B build/werror -G Ninja -DPMX_WERROR=ON && cmake --build build/werror
-```
-
-> **Clone somewhere short.** Windows' 260-character path limit bites during
-> dependency fetch — `C:\src\ProxiMight` is always safe. Full details and macOS in
-> [`docs/BUILD.md`](docs/BUILD.md).
-
-### Tests
-
-```bash
-tools/test.ps1
-```
-
-17 CTest suites, passing in **both Debug and Release**. They cover the protocol
-codecs byte by byte, a real SOCKS5 round trip over a socket, a genuine two-hop chain
-through two live proxy servers, the NAT table's fail-closed semantics, the lockdown
-state machine including engage-failure branches, profile sealing and migration,
-config-injection resistance in the VPN parsers, CSV escaping and formula-injection
-guarding in the connections export, and the UI-state file's refusal to crash on
-anything a hand-edit can produce.
-
----
-
-## Seeing real traffic
-
-Out of the box ProxiMight runs on a **stub backend** — the full rule, chain and
-lockdown pipeline against generated traffic, so the whole app is usable and testable
-with no driver at all.
-
-For real per-application connections, supply the **WinDivert** SDK yourself —
-[github.com/basil00/WinDivert](https://github.com/basil00/WinDivert)
-([releases](https://github.com/basil00/WinDivert/releases), grab the **2.2.x x64**
-zip). It is deliberately **not bundled**: it is a signed kernel driver under
-LGPLv3/GPLv3, and you should download and signature-verify your own copy so the
-trust chain stays yours.
-
-Drop it in either layout — both are recognised — then rebuild:
-
-```
-third_party/windivert/windivert.h + WinDivert.lib + WinDivert.dll + WinDivert64.sys
-third_party/windivert/include/windivert.h + x64/WinDivert.{lib,dll} + x64/WinDivert64.sys
-```
-
-Elsewhere is fine too, as long as you point CMake at the **extracted root** (the
-folder containing `include/` and `x64/`, not `x64/` itself):
-
-```bash
-cmake --preset windows-release -DPMX_WINDIVERT_DIR="C:/path/to/WinDivert-2.2.2-A"
-```
-
-Confirm `-- WinDivert SDK found -> real per-app monitoring enabled` in the CMake
-output, and remember it **caches a failed search** — after moving files, re-run
-with `-U WINDIVERT_INCLUDE_DIR -U WINDIVERT_LIBRARY`. Then run elevated. Full
-procedure, verification and a low-risk live test:
-[`docs/SETUP-WINDIVERT.md`](docs/SETUP-WINDIVERT.md).
-
-> ⚠️ On a current Windows 11 machine, **Memory Integrity and the vulnerable-driver
-> blocklist will refuse to load WinDivert**. The real backend may be unavailable
-> without relaxing that — a deliberate security trade-off you should make knowingly.
-
----
-
-## Security posture
-
-The profile is sealed at rest, and the engine has been through several adversarial
-review passes — one of which audited the previous one's diff and caught a regression
-it had introduced. Those passes found and fixed real defects: a kill switch that
-silently stopped engaging after a mode change; config injection through unrecognized
-`.ovpn` inline blocks feeding the kill-switch allowlist; a Winsock refcount race; a
-NAT table that dropped a live flow's mapping; UDP allowed out while the log claimed
-it was proxied; and several places the UI claimed protection it was not providing.
-
-The v2.0.0 pass was reviewed the same way, and the most valuable finding was about
-this README's own subject matter: a new rule tester that promised *fail-closed*
-protection by reading the lockdown mode out of the profile, while the engine latches
-that policy at Start and could still be leaking. The UI now reports the policy in
-force, and flags when your edit needs a restart to take effect.
-
-**None of that is an external audit.** No independent reviewer has looked at this.
-
-Known weaknesses are documented rather than hidden — host-name rules being
-unenforceable on WinDivert, OpenVPN's unauthenticated management socket, the stub
-firewall, and the one question about the redirect path that reading the source
-cannot settle. All of them, with reasoning, are in
-[`docs/PRIVACY-SECURITY.md`](docs/PRIVACY-SECURITY.md). Reporting:
-[`SECURITY.md`](SECURITY.md).
-
----
-
-## Layout
-
-```
-include/proximight/   Public C headers — the module contracts
-src/core/             Portable C engine: rules, chains, proxies, checker,
-                      netpath, lockdown, relay, NAT, VPN, profile, sealing,
-                      UI-state and CSV export
-src/backend/          Swappable interception backends (stub / windows / macos)
-src/gui/              Dear ImGui front-end; one thin C++ GLFW/OpenGL shim
-tests/                17 CTest suites for the core
-docs/                 Architecture, build, roadmap, privacy, setup, releasing
-cmake/                Pinned dependency fetching + warning configuration
-tools/                build.ps1 / run.ps1 / test.ps1
-```
-
-## Roadmap
-
-Next, in order: **confirm the packet rewrite on an elevated run** and flip
-`caps.real`; **verify the WFP filters on an elevated run** (they are written but
-have never been installed); IPv6 and UDP in the redirect path; TLS for HTTPS
-proxies; then macOS via `pf` + `utun`.
-
-Full phase-by-phase state, including everything deliberately *not* done:
-[`docs/ROADMAP.md`](docs/ROADMAP.md).
-
-**Non-goals:** bundling any driver or Tor binary, shipping our own kernel driver, and
-presenting ProxiMight as a VPN or as production-safe before a real review.
+| | |
+|---|---|
+| [Architecture](docs/ARCHITECTURE.md) | How a connection travels through the program |
+| [Privacy and security](docs/PRIVACY-SECURITY.md) | What it protects, and every known gap |
+| [Setup guide](docs/SETUP-WINDIVERT.md) | The driver: getting, checking and removing it |
+| [Changelog](CHANGELOG.md) | What changed |
+| [Roadmap](docs/ROADMAP.md) | What is missing |
+| [Security policy](SECURITY.md) | How to report a problem |
 
 ## License
 
-**MIT** for ProxiMight's own code — see [`LICENSE`](LICENSE).
-
-Third-party dependencies keep their own licenses. **WinDivert is LGPLv3/GPLv3** and
-is *not* bundled; read [`docs/RELEASING.md`](docs/RELEASING.md) before you ship a
-binary that carries a driver alongside it.
+[MIT](LICENSE). WinDivert (LGPLv3 or GPLv2) is a separate program that you download yourself.

@@ -1,120 +1,73 @@
-# Releasing ProxiMight
+# Releasing
 
-How to cut a release, and the two decisions that are **not** mechanical.
+## Rules
 
----
+- **WinDivert is never in a release.** It is somebody else's kernel driver, under
+  LGPLv3 or GPLv2. Shipping it would make this project its distributor and take
+  away the user's chance to get it from the source. `get-windivert.ps1` fetches
+  the official files and checks them.
+- **Claim only what was seen.** "Works" in the README, the changelog or the
+  release text means: observed in the [live lab](../tests/live/README.md) with a
+  negative control. Anything else is described as untested.
 
-## Decision 1: source only, or binaries too?
+## Before
 
-**Recommendation: source only.** It is the safe default and it matches the
-project's own hard rule about never bundling the driver.
+1. Set the version in `project()` in `CMakeLists.txt`. Nothing else holds it.
+2. Write the `CHANGELOG.md` entry. `test_version` fails when the newest entry has
+   another version. Replace "unreleased" with the date.
+3. Fill in or remove every `TODO(live)`:
 
-The reasoning is licensing, and it is worth understanding rather than copying:
+   ```powershell
+   git grep -n "TODO(live)"
+   ```
+4. Run the live scenarios against the exact program that will be shipped.
+5. Check that [PRIVACY-SECURITY.md](PRIVACY-SECURITY.md) and the README describe
+   the same program.
+6. Commit, open the pull request, wait for CI, merge.
 
-- **ProxiMight itself is MIT.** Publishing the source is unambiguous.
-- **WinDivert is dual LGPLv3 / GPLv3**, and it is a **kernel driver**. A
-  ProxiMight binary built with the SDK links `WinDivert.lib` and needs
-  `WinDivert.dll` + `WinDivert64.sys` beside it to do anything real.
-- Shipping that bundle is **redistribution of WinDivert**, which brings
-  obligations (license text, notices, and — under LGPL — the ability for a
-  recipient to relink against their own copy). It also hands users a signed
-  kernel driver whose provenance they did not check, which is exactly what
-  `docs/SETUP-WINDIVERT.md` argues against.
-- A binary built **without** the SDK is legally clean but functionally the stub
-  backend: it cannot see or block real traffic. Shipping that as "ProxiMight"
-  invites people to conclude the tool does nothing.
+## Build the files
 
-So: publish the source, and let people build with their own verified copy of the
-driver. If you later want binaries, do the LGPL work deliberately — ship
-`WinDivert`'s license and notices, keep the linkage dynamic, and say plainly in
-the release notes which driver version the build expects.
+From a clean checkout of `main`, in any folder:
 
-## Decision 2: does the tag claim more than you have verified?
-
-Before tagging, check the claims:
-
-- Is `caps.real` still `false`? Then the release notes must say redirection is
-  **unproven on the wire**, and the version keeps its `-alpha` suffix.
-- Did anything in `docs/PRIVACY-SECURITY.md` get fixed since the last tag? The
-  "Known limitations" section of `CHANGELOG.md` must match reality, not
-  intentions.
-- Keep a ledger of what is **verified by observation** versus merely
-  implemented, and do not put anything from the second list into the release
-  notes. `docs/PRIVACY-SECURITY.md` is the public version of that ledger.
-
-The version string in `include/proximight/pmx.h` carries the suffix too — drop
-`-alpha` only when the wire test in `docs/SETUP-WINDIVERT.md` has passed.
-
----
-
-## Pre-flight checklist
-
-```bash
-# 1. Both presets build and test clean
-tools/build.ps1                       ; tools/test.ps1
-tools/build.ps1 -Preset windows-release ; tools/test.ps1 -Preset windows-release
-
-# 2. Nothing untracked or uncommitted
-git status --short
-
-# 3. No secrets, no absolute user paths, in TRACKED files
-git grep -nI -E "C:\\\\Users\\\\[A-Za-z]+|/Users/[a-z]+" -- . ':!build'
-git grep -nI -E "api[_-]?key|BEGIN (RSA|OPENSSH) PRIVATE" -- . ':!tests'
-
-# 4. No binaries at all in the tree - in particular the driver, which must stay
-#    user-supplied. (Matching the NAME "windivert" is useless here: our own
-#    backend_windivert.c and the setup doc match it. Match binary EXTENSIONS.)
-git ls-files | Select-String -Pattern "\.(exe|dll|sys|lib|obj|pdb)$"
-#    -> should print nothing
+```powershell
+tools/package.ps1
 ```
 
-Then confirm by eye:
+It builds `windows-package` from clean and runs the tests. It stops when a
+`TODO(live)` is left, when the program needs a DLL that is not part of Windows or
+lacks a mitigation, and when any file it wrote, also inside the zips, contains the
+account name, the computer name, a `\Users\` path or the path of the checkout.
 
-- `CHANGELOG.md` has an entry for this version with an honest **Known
-  limitations** section.
-- `README.md`'s status section still matches what the code does.
-- `SECURITY.md` points at a reporting channel that exists.
+A PDB holds the full path of everything it was built from, the linker's temporary
+files included. So the script maps a free drive letter (`P:` as a rule) to the
+checkout for the time of the build and keeps temporary files below it. If it is
+killed halfway, `subst P: /D` releases the letter.
 
----
+It writes to `dist/`:
 
-## Cutting the tag
+- `ProxiMight-<version>-windows-x64.zip`
+- `ProxiMight-<version>-windows-x64-symbols.zip`
+- `SHA256SUMS.txt`
 
-```bash
-git tag -a v0.1.0-alpha -m "ProxiMight v0.1.0-alpha — pre-alpha, source only"
-git tag -n99 v0.1.0-alpha        # read it back before pushing
+The same commit, drive letter and tools give the same `proximight.exe`. The zip itself
+can differ between Windows PowerShell and PowerShell 7, which compress
+differently.
+
+Unpack the zip on a Windows that has no Visual Studio and start the program once.
+
+## Publish
+
+```powershell
+git tag -a v<version> -m "ProxiMight <version>"
+git push origin v<version>
 ```
 
-## Publishing (needs YOUR GitHub credentials)
+Create the GitHub release from the tag, use the changelog entry as its text, and
+attach the three files. The program is not code-signed, so say in the release
+text that SmartScreen can warn.
 
-Nothing above touched the network. These steps do, and they need you to be
-authenticated — do not hand your token to anyone, including an assistant.
+## After
 
-```bash
-# One-time: create the repo. Keep it PRIVATE first if you want to review how it
-# renders before the world sees it; you can flip it public later.
-gh repo create ProxiMight --private --source=. --remote=origin
-
-# Push history and the tag
-git push -u origin main
-git push origin phase1-windivert
-git push origin v0.1.0-alpha
-
-# Create the release from the changelog section
-gh release create v0.1.0-alpha --title "ProxiMight v0.1.0-alpha" \
-  --notes-file docs/release-notes-v0.1.0-alpha.md --prerelease
-```
-
-`--prerelease` is not optional while `caps.real` is `false`.
-
-If `gh` is not installed: `winget install GitHub.cli`, then `gh auth login`
-(browser flow — you authenticate, nobody else).
-
----
-
-## After publishing
-
-- Turn on **private vulnerability reporting** (Settings → Security) so
-  `SECURITY.md`'s instructions are true.
-- Add topics: `windows`, `proxy`, `socks5`, `privacy`, `windivert`, `c`.
-- If the repo is public, re-read `README.md`'s first screen as a stranger. The
-  honest-status paragraph is the most important thing on the page.
+- Download the zip from the release page and compare it with `SHA256SUMS.txt`.
+- Private vulnerability reporting must be on (Settings, Security), or
+  [SECURITY.md](../SECURITY.md) points nowhere.
