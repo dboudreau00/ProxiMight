@@ -14,6 +14,28 @@
 #include <string.h>
 #include <stdio.h>
 
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include <icmpapi.h>
+
+/* Asks Windows directly, so that a fault in pmx_ping is never mistaken for a
+ * machine that does not answer ICMP. */
+static bool icmp_available(void) {
+    HANDLE h = IcmpCreateFile();
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    char payload[8] = {0};
+    char reply[sizeof(ICMP_ECHO_REPLY) + sizeof(payload) + 64];
+    DWORD n = IcmpSendEcho(h, htonl(INADDR_LOOPBACK), payload, sizeof(payload),
+                           NULL, reply, sizeof(reply), 1000);
+    IcmpCloseHandle(h);
+    return n > 0;
+}
+#endif
+
 int main(void) {
     pmx_log_set_level(PMX_LOG_OFF);
 
@@ -23,6 +45,9 @@ int main(void) {
     CHECK(o.max_hops > 0 && o.max_hops <= PMX_MAX_HOPS);
 
 #if defined(_WIN32)
+    if (!icmp_available()) {
+        return pmx_test_skip("this machine does not answer ICMP on loopback");
+    }
     /* Loopback must always answer an echo. */
     pmx_ping_result pr;
     pmx_status st = pmx_ping("127.0.0.1", 0, 1000, &pr);
@@ -97,7 +122,7 @@ int main(void) {
 #else
     pmx_ping_result pr;
     CHECK(pmx_ping("127.0.0.1", 0, 500, &pr) == PMX_ERR_UNSUPPORTED);
-    printf("netpath: ICMP is Windows-only for now; skipped\n");
+    return pmx_test_skip("ping and path scan are implemented on Windows only");
 #endif
 
     return pmx_test_report();

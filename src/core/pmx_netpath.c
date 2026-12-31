@@ -26,29 +26,6 @@ void pmx_path_opts_defaults(pmx_path_opts *out) {
 #include <iphlpapi.h>
 #include <icmpapi.h>
 
-/* Resolve a host to a single IPv4 address (ICMP here is v4-only for now). */
-static pmx_status resolve_v4(const char *host, IPAddr *out_addr, char *text,
-                             size_t text_cap) {
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-
-    struct addrinfo *res = NULL;
-    if (getaddrinfo(host, NULL, &hints, &res) != 0 || res == NULL) {
-        return PMX_ERR_DNS;
-    }
-    struct sockaddr_in *sa = (struct sockaddr_in *)res->ai_addr;
-    *out_addr = sa->sin_addr.S_un.S_addr;
-    if (text != NULL && text_cap > 0) {
-        if (inet_ntop(AF_INET, &sa->sin_addr, text, text_cap) == NULL) {
-            text[0] = '\0';
-        }
-    }
-    freeaddrinfo(res);
-    return PMX_OK;
-}
-
 static void reverse_dns(const char *ip, char *out, size_t cap) {
     out[0] = '\0';
     struct sockaddr_in sa;
@@ -110,6 +87,37 @@ static int icmp_probe(HANDLE h, IPAddr dest, int ttl, int timeout_ms, int payloa
 
 pmx_status pmx_ping(const char *host, int ttl, int timeout_ms,
                     pmx_ping_result *out) {
+    return pmx_ping_until(host, ttl, timeout_ms, NULL, out);
+}
+
+/* An echo in progress. Windows cannot cancel one, so when the caller loses
+ * interest it is left behind, with everything it still writes to, and cleaned up
+ * by a pool thread when it is over. */
+typedef struct echo {
+    HANDLE icmp;
+    HANDLE done;
+    char reply[1024];
+} echo;
+
+static void echo_free(echo *e) {
+    if (e->icmp != INVALID_HANDLE_VALUE) {
+        IcmpCloseHandle(e->icmp);
+    }
+    if (e->done != NULL) {
+        CloseHandle(e->done);
+    }
+    free(e);
+}
+
+static void CALLBACK echo_abandoned(PTP_CALLBACK_INSTANCE inst, PVOID arg) {
+    echo *e = (echo *)arg;
+    CallbackMayRunLong(inst);
+    WaitForSingleObject(e->done, INFINITE);
+    echo_free(e);
+}
+
+pmx_status pmx_ping_until(const char *host, int ttl, int timeout_ms,
+                          const pmx_waker *cancel, pmx_ping_result *out) {
     if (host == NULL || out == NULL) {
         return PMX_ERR_INVALID_ARG;
     }
@@ -117,63 +125,88 @@ pmx_status pmx_ping(const char *host, int ttl, int timeout_ms,
     out->rtt_ms = -1;
 
     pmx_net_init();
-    IPAddr dest = 0;
-    pmx_status st = resolve_v4(host, &dest, NULL, 0);
-    if (st != PMX_OK) {
-        out->status = st;
-        pmx_net_shutdown();
-        return st;
+    pmx_deadline dl = pmx_deadline_in(timeout_ms, cancel);
+    char ip[PMX_MAX_IP];
+    struct in_addr dest = {0};
+    pmx_status st = pmx_net_resolve_v4(host, &dl, ip, sizeof(ip));
+    if (st == PMX_OK && inet_pton(AF_INET, ip, &dest) != 1) {
+        st = PMX_ERR_NET;
     }
-    HANDLE h = IcmpCreateFile();
-    if (h == INVALID_HANDLE_VALUE) {
+    pmx_net_shutdown();
+    echo *e = st == PMX_OK ? (echo *)calloc(1, sizeof(*e)) : NULL;
+    if (e == NULL) {
+        out->status = st == PMX_OK ? PMX_ERR_NO_MEMORY : st;
+        return out->status;
+    }
+    e->icmp = IcmpCreateFile();
+    e->done = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (e->icmp == INVALID_HANDLE_VALUE || e->done == NULL) {
+        echo_free(e);
         out->status = PMX_ERR_NET;
-        pmx_net_shutdown();
         return PMX_ERR_NET;
     }
-    ULONG s = 0;
-    int rtt = -1;
-    int got = icmp_probe(h, dest, ttl, timeout_ms, 32, out->addr,
-                         sizeof(out->addr), &rtt, &s);
-    IcmpCloseHandle(h);
-    pmx_net_shutdown();
 
-    if (got && s == IP_SUCCESS) {
-        out->reachable = true;
-        out->rtt_ms = rtt;
-        out->status = PMX_OK;
-        return PMX_OK;
+    char payload[32];
+    IP_OPTION_INFORMATION opts;
+    memset(&opts, 0, sizeof(opts));
+    memset(payload, 'p', sizeof(payload));
+    opts.Ttl = (UCHAR)(ttl > 0 ? ttl : 128);
+    int left = pmx_deadline_left(&dl);
+    DWORD n = IcmpSendEcho2(e->icmp, e->done, NULL, NULL, dest.S_un.S_addr, payload,
+                            (WORD)sizeof(payload), &opts, e->reply, (DWORD)sizeof(e->reply),
+                            (DWORD)(left > 0 ? left : 1));
+    if (n == 0 && GetLastError() == ERROR_IO_PENDING) {
+        /* The driver sometimes takes far longer than asked, for a host it has to
+         * find first. The deadline is what counts. */
+        while (WaitForSingleObject(e->done, 25) == WAIT_TIMEOUT) {
+            bool cancelled = cancel != NULL && pmx_waker_is_set(cancel);
+            if (cancelled || pmx_deadline_left(&dl) == 0) {
+                if (TrySubmitThreadpoolCallback(echo_abandoned, e, NULL)) {
+                    out->status = cancelled ? PMX_ERR_STATE : PMX_ERR_TIMEOUT;
+                    return out->status;
+                }
+                WaitForSingleObject(e->done, INFINITE);
+                break;
+            }
+        }
+        n = IcmpParseReplies(e->reply, (DWORD)sizeof(e->reply));
     }
-    if (got && s == IP_TTL_EXPIRED_TRANSIT) {
-        /* A router answered — useful for traceroute, not "reachable". */
-        out->rtt_ms = rtt;
-        out->status = PMX_OK;
-        return PMX_OK;
+    DWORD err = n == 0 ? GetLastError() : 0;
+    const ICMP_ECHO_REPLY *r = (const ICMP_ECHO_REPLY *)e->reply;
+    if (n > 0 && (r->Status == IP_SUCCESS || r->Status == IP_TTL_EXPIRED_TRANSIT)) {
+        /* A router that answers "expired" is useful for a trace, but it is not the
+         * destination. */
+        struct in_addr from;
+        from.S_un.S_addr = r->Address;
+        inet_ntop(AF_INET, &from, out->addr, sizeof(out->addr));
+        out->reachable = r->Status == IP_SUCCESS;
+        out->rtt_ms = (int)r->RoundTripTime;
+        st = PMX_OK;
+    } else {
+        st = (n > 0 ? r->Status : err) == IP_REQ_TIMED_OUT ? PMX_ERR_TIMEOUT : PMX_ERR_NET;
     }
-    out->status = (s == IP_REQ_TIMED_OUT) ? PMX_ERR_TIMEOUT : PMX_ERR_NET;
-    return out->status;
+    echo_free(e);
+    out->status = st;
+    return st;
 }
 
 /* ---- MTR --------------------------------------------------------------- */
+
+#define MTR_LOOKUP_MS 5000
 
 struct pmx_mtr_job {
     char host[PMX_MAX_HOST];
     pmx_path_opts opts;
     pmx_mutex *mutex;
     pmx_thread *thread;
+    pmx_waker *cancel;
     bool finished;
-    bool cancel;
     int progress;
     pmx_mtr_result result;
 };
 
 static bool job_cancelled(pmx_mtr_job *job) {
-    if (job == NULL) {
-        return false;
-    }
-    pmx_mutex_lock(job->mutex);
-    bool c = job->cancel;
-    pmx_mutex_unlock(job->mutex);
-    return c;
+    return job != NULL && pmx_waker_is_set(job->cancel);
 }
 
 static void job_progress(pmx_mtr_job *job, int hop) {
@@ -196,14 +229,20 @@ static pmx_status mtr_run(const char *host, const pmx_path_opts *o,
     pmx_strlcpy(out->target, host, sizeof(out->target));
 
     pmx_net_init();
-    IPAddr dest = 0;
+    /* Like every connection: a pinned name means its pinned address. */
+    pmx_deadline dl = pmx_deadline_in(MTR_LOOKUP_MS, job != NULL ? job->cancel : NULL);
+    struct in_addr target = {0};
     pmx_status st =
-        resolve_v4(host, &dest, out->target_addr, sizeof(out->target_addr));
+        pmx_net_resolve_v4(host, &dl, out->target_addr, sizeof(out->target_addr));
+    if (st == PMX_OK && inet_pton(AF_INET, out->target_addr, &target) != 1) {
+        st = PMX_ERR_NET;
+    }
     if (st != PMX_OK) {
         out->status = st;
         pmx_net_shutdown();
         return st;
     }
+    IPAddr dest = target.S_un.S_addr;
     HANDLE h = IcmpCreateFile();
     if (h == INVALID_HANDLE_VALUE) {
         out->status = PMX_ERR_NET;
@@ -320,12 +359,11 @@ pmx_mtr_job *pmx_mtr_start(const char *host, const pmx_path_opts *opts) {
         pmx_path_opts_defaults(&job->opts);
     }
     job->mutex = pmx_mutex_create();
-    if (job->mutex == NULL) {
-        free(job);
-        return NULL;
-    }
-    if (pmx_thread_start(mtr_worker, job, &job->thread) != PMX_OK) {
+    job->cancel = pmx_waker_create();
+    if (job->mutex == NULL || job->cancel == NULL ||
+        pmx_thread_start(mtr_worker, job, &job->thread) != PMX_OK) {
         pmx_mutex_destroy(job->mutex);
+        pmx_waker_destroy(job->cancel);
         free(job);
         return NULL;
     }
@@ -359,13 +397,10 @@ void pmx_mtr_free(pmx_mtr_job *job) {
     if (job == NULL) {
         return;
     }
-    pmx_mutex_lock(job->mutex);
-    job->cancel = true;
-    pmx_mutex_unlock(job->mutex);
-    if (job->thread != NULL) {
-        pmx_thread_join(job->thread);
-    }
+    pmx_waker_wake(job->cancel);
+    pmx_thread_join(job->thread);
     pmx_mutex_destroy(job->mutex);
+    pmx_waker_destroy(job->cancel);
     free(job);
 }
 
@@ -382,6 +417,12 @@ pmx_status pmx_ping(const char *host, int ttl, int timeout_ms,
         out->status = PMX_ERR_UNSUPPORTED;
     }
     return PMX_ERR_UNSUPPORTED;
+}
+
+pmx_status pmx_ping_until(const char *host, int ttl, int timeout_ms,
+                          const pmx_waker *cancel, pmx_ping_result *out) {
+    (void)cancel;
+    return pmx_ping(host, ttl, timeout_ms, out);
 }
 
 pmx_status pmx_mtr(const char *host, const pmx_path_opts *opts,

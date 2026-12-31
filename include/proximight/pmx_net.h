@@ -1,9 +1,11 @@
 /*
- * pmx_net.h — minimal cross-platform blocking-socket helpers.
+ * pmx_net.h: small cross-platform socket layer.
  *
- * Just enough to implement proxy handshakes and the checker: connect with a
- * timeout, read/write exact byte counts, a monotonic millisecond clock. Winsock
- * and BSD sockets are hidden behind this API.
+ * Two styles live here. The blocking helpers (pmx_tcp_connect, pmx_recv_exact,
+ * ...) suit a one-off exchange. Everything that carries proxied traffic uses the
+ * non-blocking calls with pmx_poll, a pmx_deadline for the total time allowed,
+ * and a pmx_waker so another thread can end the wait at once. Winsock and BSD
+ * sockets are hidden behind this API.
  */
 #ifndef PROXIMIGHT_PMX_NET_H
 #define PROXIMIGHT_PMX_NET_H
@@ -35,6 +37,85 @@ pmx_status pmx_tcp_connect_from(const char *host, pmx_port port,
                                 pmx_port local_port, int timeout_ms,
                                 pmx_socket *out);
 
+/* ---- waking and deadlines ------------------------------------------------ */
+
+/* Something another thread can poke to end a pmx_poll(). Create returns NULL
+ * only when out of memory. */
+typedef struct pmx_waker pmx_waker;
+pmx_waker *pmx_waker_create(void);
+void pmx_waker_destroy(pmx_waker *w);
+void pmx_waker_wake(pmx_waker *w);
+void pmx_waker_clear(pmx_waker *w);        /* back to "not woken" */
+bool pmx_waker_is_set(const pmx_waker *w); /* woken since the last clear */
+
+/* A point in time that bounds a whole exchange, however many calls it takes.
+ * `cancel` (optional) ends it early: waits then fail with PMX_ERR_STATE. */
+typedef struct pmx_deadline {
+    uint64_t at_ms;
+    const pmx_waker *cancel;
+} pmx_deadline;
+
+pmx_deadline pmx_deadline_in(int ms, const pmx_waker *cancel);
+int pmx_deadline_left(const pmx_deadline *d); /* milliseconds, 0 when over */
+
+/* ---- non-blocking I/O ---------------------------------------------------- */
+
+typedef enum pmx_io {
+    PMX_IO_OK = 0,
+    PMX_IO_AGAIN, /* nothing possible right now, wait first */
+    PMX_IO_EOF,   /* the peer finished sending              */
+    PMX_IO_FAIL   /* the connection is broken               */
+} pmx_io;
+
+#define PMX_WANT_READ 1u
+#define PMX_WANT_WRITE 2u
+#define PMX_POLL_MAX 256
+
+typedef struct pmx_pollfd {
+    pmx_socket s;   /* PMX_INVALID_SOCKET entries are skipped */
+    unsigned want;  /* PMX_WANT_* */
+    unsigned ready; /* out: PMX_WANT_* */
+} pmx_pollfd;
+
+/* Wait for any of up to PMX_POLL_MAX sockets, for `timeout_ms` (-1 = no limit),
+ * or until `waker` (optional) is woken. Returns the number of ready sockets, 0
+ * on timeout or wake-up (now and then for no reason), -1 on error. */
+int pmx_poll(pmx_pollfd *fds, size_t n, int timeout_ms, const pmx_waker *waker);
+
+pmx_io pmx_socket_try_recv(pmx_socket s, void *buf, size_t cap, size_t *got);
+pmx_io pmx_socket_try_send(pmx_socket s, const void *buf, size_t len, size_t *sent);
+
+void pmx_socket_set_nonblocking(pmx_socket s, bool on);
+/* No Nagle delay, and keep-alive so a peer that vanished is noticed. */
+void pmx_socket_tune(pmx_socket s);
+/* Finish sending (FIN) and keep receiving. */
+void pmx_socket_finish_send(pmx_socket s);
+/* How much of the `given` bytes sent on this socket so far is still queued here,
+ * because the peer does not take it. 0 where the system does not tell. */
+uint64_t pmx_socket_unsent(pmx_socket s, uint64_t given);
+/* Close with a reset, so the peer sees an error instead of a normal end. */
+void pmx_socket_reset(pmx_socket s);
+
+/* Connect within the deadline and return a NON-BLOCKING socket. Every address of
+ * a name is tried, IPv6 and IPv4 alternating, a new attempt starting whenever
+ * the previous one failed or has been silent for a moment, so one dead address
+ * does not use up the time of the others. */
+pmx_status pmx_tcp_dial(const char *host, pmx_port port, const pmx_deadline *dl,
+                        pmx_socket *out);
+
+/* The first IPv4 address of a name (or literal), as text. */
+pmx_status pmx_net_resolve_v4(const char *host, const pmx_deadline *dl, char *ip, size_t cap);
+
+/* Parse an IP literal, with or without [brackets]. Returns 4 or 6 and fills the
+ * first 4 or all 16 bytes of `out` (network order), or 0 when `s` is not one. */
+int pmx_ip_parse(const char *s, uint8_t out[16]);
+
+/* Whether `s` can stand as a host NAME in a proxy request: not empty, at most 255
+ * bytes, and free of spaces, control characters and address or URL punctuation. */
+bool pmx_host_is_name(const char *s);
+
+/* ---- blocking helpers ---------------------------------------------------- */
+
 /* Send the whole buffer or fail. */
 pmx_status pmx_send_all(pmx_socket s, const void *buf, size_t len);
 
@@ -45,8 +126,9 @@ pmx_status pmx_recv_exact(pmx_socket s, void *buf, size_t len, int timeout_ms);
 pmx_status pmx_recv_some(pmx_socket s, void *buf, size_t cap, size_t *received,
                          int timeout_ms);
 
-/* Listen on bind_host:port for TCP. port 0 picks an ephemeral port;
- * *actual_port (optional) receives the port actually bound. */
+/* Listen on bind_host:port for TCP, where bind_host is an IPv4 or IPv6 address
+ * ("::" takes IPv6 only). port 0 picks an ephemeral port; *actual_port
+ * (optional) receives the port actually bound. */
 pmx_status pmx_tcp_listen(const char *bind_host, pmx_port port, pmx_socket *out,
                           pmx_port *actual_port);
 

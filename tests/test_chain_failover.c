@@ -70,17 +70,21 @@ int main(void) {
     pmx_lockdown_policy pol;
     pmx_lockdown_policy_defaults(&pol);
     pol.mode = PMX_LOCKDOWN_FAIL_CLOSED;
-    pol.block_until_verified = false; /* start optimistic (ARMED_HEALTHY) */
+    pol.block_until_verified = true;
     pol.failures_before_trip = 2;
     pol.successes_before_restore = 2;
 
     pmx_lockdown *ld = pmx_lockdown_create(&pol, fw);
     CHECK(ld != NULL);
     CHECK(pmx_lockdown_arm(ld) == PMX_OK);
-    CHECK_EQ_INT(pmx_lockdown_get_state(ld), PMX_LD_ARMED_HEALTHY);
-    CHECK(fw->is_engaged(fw)); /* kill switch engaged while armed */
+    /* Blocking from the first moment, but nobody has seen the proxy yet. */
+    CHECK_EQ_INT(pmx_lockdown_get_state(ld), PMX_LD_TRIPPED_BLOCKING);
+    CHECK(fw->is_engaged(fw));
 
     bool changed = false;
+    pmx_lockdown_on_health(ld, true, &changed);
+    pmx_lockdown_on_health(ld, true, &changed);
+    CHECK_EQ_INT(pmx_lockdown_get_state(ld), PMX_LD_ARMED_HEALTHY);
     pmx_lockdown_on_health(ld, false, &changed); /* 1 failure: not enough */
     CHECK_EQ_INT(pmx_lockdown_get_state(ld), PMX_LD_ARMED_HEALTHY);
     pmx_lockdown_on_health(ld, false, &changed); /* 2 failures: trip */
@@ -121,9 +125,10 @@ int main(void) {
 
     /* Off -> fail closed while armed: must engage NOW, not "never". */
     pol.mode = PMX_LOCKDOWN_FAIL_CLOSED;
-    pol.block_until_verified = false;
     pmx_lockdown_set_policy(ld3, &pol);
     CHECK(fw->is_engaged(fw));
+    pmx_lockdown_on_health(ld3, true, &changed);
+    pmx_lockdown_on_health(ld3, true, &changed);
     CHECK_EQ_INT(pmx_lockdown_get_state(ld3), PMX_LD_ARMED_HEALTHY);
     /* ...and it must still be able to trip afterwards. */
     pmx_lockdown_on_health(ld3, false, &changed);
@@ -184,15 +189,16 @@ int main(void) {
         CHECK_EQ_INT(pmx_lockdown_get_state(ld6), PMX_LD_FAILED_OPEN);
         pmx_lockdown_destroy(ld6);
 
-        /* And via the on_health TRIP path: start optimistic, then fail. */
+        /* And when the first verdict is what should start the blocking. */
         fp.block_until_verified = false;
         pmx_lockdown *ld7 = pmx_lockdown_create(&fp, bad);
         CHECK(ld7 != NULL);
-        pmx_lockdown_arm(ld7); /* engage fails -> FAILED_OPEN */
-        /* Force the state machine into ARMED_HEALTHY so the trip branch runs. */
+        CHECK(pmx_lockdown_arm(ld7) == PMX_OK); /* nothing to engage yet */
+        CHECK_EQ_INT(pmx_lockdown_get_state(ld7), PMX_LD_WATCHING);
+        /* A healthy proxy does not make up for a firewall that is not there. */
         pmx_lockdown_on_health(ld7, true, &changed);
         pmx_lockdown_on_health(ld7, true, &changed);
-        CHECK_EQ_INT(pmx_lockdown_get_state(ld7), PMX_LD_ARMED_HEALTHY);
+        CHECK_EQ_INT(pmx_lockdown_get_state(ld7), PMX_LD_FAILED_OPEN);
         pmx_lockdown_on_health(ld7, false, &changed);
         pmx_lockdown_on_health(ld7, false, &changed);
         /* Tripped, engage failed -> must NOT claim to be blocking. */

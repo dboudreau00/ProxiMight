@@ -1,36 +1,7 @@
 #include "proximight/pmx_socks.h"
+#include "proximight/pmx_net.h"
 
-#include <stdio.h> /* sscanf — without this the call below is an implicit
-                    * declaration: a constraint violation since C99 that MSVC
-                    * only warns about, and calling a variadic function with no
-                    * visible prototype is undefined behaviour. clang/gcc reject
-                    * it outright, which would break this portable-core file on
-                    * the macOS/Linux path. */
 #include <string.h>
-#include <stdlib.h>
-
-/* Parse a dotted IPv4 literal into 4 octets. Returns false if not a clean IPv4
- * literal (e.g. it's a hostname). Rejects out-of-range and trailing junk. */
-static bool parse_ipv4(const char *host, uint8_t out[4]) {
-    if (host == NULL) {
-        return false;
-    }
-    unsigned vals[4];
-    int consumed = 0;
-    /* sscanf with %n to ensure the whole string was the literal. */
-    int n = sscanf(host, "%u.%u.%u.%u%n", &vals[0], &vals[1], &vals[2], &vals[3],
-                   &consumed);
-    if (n != 4 || host[consumed] != '\0') {
-        return false;
-    }
-    for (int i = 0; i < 4; i++) {
-        if (vals[i] > 255) {
-            return false;
-        }
-        out[i] = (uint8_t)vals[i];
-    }
-    return true;
-}
 
 static void put_port_be(uint8_t *p, pmx_port port) {
     p[0] = (uint8_t)((port >> 8) & 0xFF);
@@ -99,24 +70,26 @@ pmx_status pmx_socks5_build_connect(uint8_t *buf, size_t cap, size_t *out_len,
     if (buf == NULL || out_len == NULL || host == NULL) {
         return PMX_ERR_INVALID_ARG;
     }
-    uint8_t ip4[4];
+    uint8_t ip[16];
     size_t i = 0;
+    int family = pmx_ip_parse(host, ip);
 
-    if (parse_ipv4(host, ip4)) {
-        if (cap < 4 + 4 + 2) {
+    if (family != 0) {
+        size_t alen = family == 6 ? 16 : 4;
+        if (cap < 4 + alen + 2) {
             return PMX_ERR_INVALID_ARG;
         }
         buf[i++] = 0x05; /* VER   */
         buf[i++] = 0x01; /* CMD=CONNECT */
         buf[i++] = 0x00; /* RSV   */
-        buf[i++] = 0x01; /* ATYP=IPv4 */
-        memcpy(buf + i, ip4, 4);
-        i += 4;
+        buf[i++] = family == 6 ? 0x04 : 0x01; /* ATYP */
+        memcpy(buf + i, ip, alen);
+        i += alen;
     } else {
-        size_t hlen = strlen(host);
-        if (hlen > 255) {
+        if (!pmx_host_is_name(host)) {
             return PMX_ERR_INVALID_ARG;
         }
+        size_t hlen = strlen(host);
         if (cap < 4 + 1 + hlen + 2) {
             return PMX_ERR_INVALID_ARG;
         }
@@ -156,15 +129,19 @@ pmx_status pmx_socks5_parse_connect_reply(const uint8_t *buf, size_t len,
     if (buf == NULL || len < 2) {
         return PMX_ERR_PARSE;
     }
+    if (buf[0] != 0x05) {
+        return PMX_ERR_PROXY_HANDSHAKE;
+    }
     if (out_reply != NULL) {
         *out_reply = buf[1];
     }
     switch (buf[1]) {
     case 0x00: return PMX_OK;
-    case 0x02: return PMX_ERR_PERMISSION;    /* connection not allowed */
+    case 0x02: return PMX_ERR_PROXY_FORBIDS; /* not allowed by its rules */
     case 0x03: return PMX_ERR_NET;           /* network unreachable    */
     case 0x04: return PMX_ERR_NET;           /* host unreachable       */
     case 0x05: return PMX_ERR_CONN_REFUSED;  /* connection refused     */
+    case 0x06: return PMX_ERR_TIMEOUT;       /* TTL expired            */
     default:   return PMX_ERR_PROXY_REFUSED;
     }
 }
@@ -181,12 +158,17 @@ pmx_status pmx_socks4_build_connect(uint8_t *buf, size_t cap, size_t *out_len,
         userid = "";
     }
     size_t uidlen = strlen(userid);
-    uint8_t ip4[4];
-    bool is_ip = parse_ipv4(host, ip4);
+    uint8_t ip4[16];
+    int family = pmx_ip_parse(host, ip4);
+    bool is_ip = family == 4;
 
-    if (!is_ip && !socks4a) {
-        /* Plain SOCKS4 cannot carry a hostname. */
+    if (family == 6 || (!is_ip && !socks4a)) {
+        /* No SOCKS4 carries an IPv6 address, and plain SOCKS4 no hostname. */
         return PMX_ERR_UNSUPPORTED;
+    }
+    if (is_ip ? (ip4[0] | ip4[1] | ip4[2]) == 0 : !pmx_host_is_name(host)) {
+        /* 0.0.0.x announces a SOCKS4a name, so it cannot be a destination. */
+        return PMX_ERR_INVALID_ARG;
     }
 
     size_t need = 1 + 1 + 2 + 4 + uidlen + 1;
@@ -230,7 +212,10 @@ pmx_status pmx_socks4_parse_reply(const uint8_t *buf, size_t len) {
     if (buf == NULL || len < 8) {
         return PMX_ERR_PARSE;
     }
-    /* buf[0] is the reply version (0x00). buf[1] is the result code. */
+    /* The reply version is 0; some servers echo the 4 of the request. */
+    if (buf[0] != 0x00 && buf[0] != 0x04) {
+        return PMX_ERR_PROXY_HANDSHAKE;
+    }
     switch (buf[1]) {
     case 0x5A: return PMX_OK;               /* granted            */
     case 0x5B: return PMX_ERR_PROXY_REFUSED; /* rejected/failed    */

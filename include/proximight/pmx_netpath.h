@@ -21,7 +21,7 @@
 #ifndef PROXIMIGHT_PMX_NETPATH_H
 #define PROXIMIGHT_PMX_NETPATH_H
 
-#include "proximight/pmx_error.h"
+#include "proximight/pmx_net.h"
 
 PMX_BEGIN_DECLS
 
@@ -50,6 +50,11 @@ typedef struct pmx_ping_result {
  * timeout_ms. */
 pmx_status pmx_ping(const char *host, int ttl, int timeout_ms,
                     pmx_ping_result *out);
+
+/* The same, given up with PMX_ERR_STATE as soon as `cancel` (optional) is woken.
+ * The name lookup counts towards timeout_ms. */
+pmx_status pmx_ping_until(const char *host, int ttl, int timeout_ms,
+                          const pmx_waker *cancel, pmx_ping_result *out);
 
 /* ---- MTR-style path ---------------------------------------------------- */
 
