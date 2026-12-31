@@ -21,9 +21,7 @@
  * handed to the real client binary (openvpn / wireguard), the same way we drive
  * an external process rather than reimplementing its cryptography.
  *
- * That means: never add a `char private_key[...]` field here. The profile is
- * stored as plaintext JSON today (see docs/PRIVACY-SECURITY.md), and putting
- * tunnel keys in it would turn a known wart into a serious problem.
+ * That means: never add a `char private_key[...]` field here.
  *
  * NOTE: parsing a config does not establish a tunnel. Bringing the link up
  * requires the vendor client (and a driver / elevation); see docs/ROADMAP.md.
@@ -133,22 +131,26 @@ typedef struct pmx_vpn_client {
 pmx_status pmx_vpn_client_detect(pmx_vpn_kind kind, const char *override_path,
                                  pmx_vpn_client *out);
 
-/* The command ProxiMight would run to bring `v` up, for display/diagnostics.
- * Writing it out makes the "we drive a vendor client" contract inspectable
- * rather than magic. */
+/* The command ProxiMight would run to bring `v` up, for display. OpenVPN's
+ * control port and password file differ for every start and are shown as
+ * placeholders. */
 pmx_status pmx_vpn_bringup_command(const pmx_vpn *v, const pmx_vpn_client *client,
                                    char *out, size_t cap);
 
 /* ---- tunnel control ---------------------------------------------------- */
 /*
- * Brings tunnels up/down by running the vendor client. Note the naming: we
- * report that the client PROCESS/SERVICE is running, not that a handshake
- * succeeded — ProxiMight does not (yet) read WireGuard's transfer counters or
- * OpenVPN's management socket, so claiming "connected" would be a guess.
+ * Brings tunnels up and down by running the vendor client. The states describe
+ * that client, not the tunnel: pmx_vpn_query_status() asks for the evidence.
+ *
+ * Up, down and query can take seconds and may run on a worker thread while
+ * another thread polls. Read messages from one thread only.
+ *
+ * An OpenVPN config that sets the control port itself ("management" and its
+ * relatives) is refused.
  */
 typedef enum pmx_vpn_state {
     PMX_VPN_DOWN = 0,
-    PMX_VPN_STARTING,
+    PMX_VPN_STARTING, /* OpenVPN: until its control port is open */
     PMX_VPN_RUNNING, /* client running / tunnel service installed */
     PMX_VPN_FAILED,
     PMX_VPN_STATE__COUNT
@@ -179,7 +181,7 @@ const char *pmx_vpn_runner_message(pmx_vpn_runner *r, pmx_id vpn_id);
  * "The client process is alive" is not the same as "the tunnel carries
  * traffic". These read the real evidence:
  *   WireGuard : `wg show <iface> dump` -> latest handshake time + rx/tx bytes
- *   OpenVPN   : the --management socket's `state` reply -> CONNECTED + local IP
+ *   OpenVPN   : the `state` reply of its control port -> CONNECTED + local IP
  */
 typedef struct pmx_vpn_status {
     bool verified;  /* we managed to query at all                    */

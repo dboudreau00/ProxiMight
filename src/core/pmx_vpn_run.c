@@ -1,31 +1,42 @@
 /*
- * pmx_vpn_run.c — bring tunnels up and down by driving the vendor client.
+ * pmx_vpn_run.c: bring tunnels up and down by driving the vendor client.
  *
  * WireGuard: `wireguard.exe /installtunnelservice <conf>` installs a Windows
- *   service that owns the tunnel; `/uninstalltunnelservice <name>` removes it.
- *   The service name is derived from the config's base name. Needs Admin.
+ *   service that owns the tunnel, `/uninstalltunnelservice <name>` removes it.
+ *   The service name is the config's base name. Needs Administrator.
  *
- * OpenVPN:  `openvpn.exe --config <conf>` run as a child. The OpenVPN
- *   interactive service (installed with the Community client) performs the
- *   privileged parts, so this generally works without elevating ProxiMight.
+ * OpenVPN: `openvpn.exe --config <conf> --management ...` runs as a child. Its
+ *   control port is protected by a password made up for each start (pmx_ovpn.h).
+ *   It has our rights and no more. OpenVPN's interactive service only helps
+ *   clients that were started through that service, so setting addresses and
+ *   routes usually needs an elevated ProxiMight.
  *
- * Honesty note: "RUNNING" means the client process is alive / the tunnel
- * service is installed. It does NOT mean a handshake completed. Verifying that
- * needs WireGuard's transfer counters or OpenVPN's --management socket, which
- * is a separate step (see docs/ROADMAP.md).
+ * "RUNNING" means the client is alive, not that a tunnel is up. That is what
+ * pmx_vpn_query_status() finds out.
+ *
+ * The interface polls from one thread while a worker starts, stops or asks, so
+ * the entries are guarded by a mutex. It is never held across a wait: whoever
+ * works on an entry for longer marks it busy, and the poll leaves it alone.
  */
 #include "proximight/pmx_vpn.h"
 #include "proximight/pmx_proc.h"
 #include "proximight/pmx_net.h"
 #include "proximight/pmx_log.h"
+#include "proximight/pmx_protect.h"
+#include "proximight/pmx_thread.h"
+#include "pmx_ovpn.h"
+#include "pmx_vpn_cmd.h"
 
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <time.h>
 
-/* Management ports handed to OpenVPN children, one per tracked tunnel. */
-#define PMX_OVPN_MGMT_BASE 25340
+/* OpenVPN opens its control port within a second. After this long it is stuck,
+ * for example asking for a password on a console nobody sees. */
+#define PMX_OVPN_START_MS 30000
+#define PMX_OVPN_CHECK_MS 100 /* how often to look for the port */
+#define PMX_OVPN_ASK_MS 2000
 /* A WireGuard link with no handshake this recent is not carrying traffic. */
 #define PMX_WG_HANDSHAKE_FRESH_S 180
 
@@ -37,13 +48,19 @@ typedef struct vpn_entry {
     pmx_vpn_kind kind;
     pmx_vpn_state state;
     char message[PMX_MAX_MSG];
-    char tunnel_name[64]; /* WireGuard service name */
-    pmx_proc *proc;       /* OpenVPN child          */
-    pmx_port mgmt_port;   /* OpenVPN management socket */
-    bool stopping;
+    char shown[PMX_MAX_MSG]; /* the caller's copy, see runner_message */
+    char tunnel_name[64];    /* WireGuard service name */
+    bool busy;               /* a start or stop is under way */
+    /* OpenVPN */
+    pmx_proc *proc;
+    pmx_port mgmt_port;
+    pmx_ovpn_secret secret;
+    uint64_t started_ms, checked_ms;
 } vpn_entry;
 
 struct pmx_vpn_runner {
+    pmx_mutex *mutex;
+    uint64_t start_limit_ms;
     vpn_entry entries[PMX_VPN_MAX_TRACKED];
 };
 
@@ -91,11 +108,11 @@ static vpn_entry *entry_for(pmx_vpn_runner *r, pmx_id id, bool create) {
     }
     /* No free slot. Slots were never released, so trying eight different
      * tunnels in one session permanently wedged the ninth. Reclaim a finished
-     * one — DOWN or FAILED with no live child — keeping its status visible
+     * one (DOWN or FAILED with no live child), keeping its status visible
      * until the space is actually needed. A RUNNING tunnel is never evicted. */
     for (size_t i = 0; i < PMX_VPN_MAX_TRACKED; i++) {
         vpn_entry *e = &r->entries[i];
-        if (e->proc == NULL &&
+        if (e->proc == NULL && !e->busy && e->secret.path[0] == '\0' &&
             (e->state == PMX_VPN_DOWN || e->state == PMX_VPN_FAILED)) {
             memset(e, 0, sizeof(*e));
             e->used = true;
@@ -107,8 +124,43 @@ static vpn_entry *entry_for(pmx_vpn_runner *r, pmx_id id, bool create) {
     return NULL;
 }
 
+/* Everything of an OpenVPN child that has to go when it does. */
+typedef struct ovpn_rest {
+    pmx_proc *proc;
+    pmx_ovpn_secret secret;
+} ovpn_rest;
+
+static ovpn_rest take_rest(vpn_entry *e) {
+    ovpn_rest rest = {e->proc, e->secret};
+    e->proc = NULL;
+    e->mgmt_port = 0;
+    pmx_protect_wipe(&e->secret, sizeof(e->secret));
+    return rest;
+}
+
+/* Stops the child if it still runs. Can take seconds: call without the lock. */
+static void end_rest(ovpn_rest *rest) {
+    pmx_proc_free(rest->proc);
+    pmx_ovpn_secret_wipe(&rest->secret);
+}
+
 pmx_vpn_runner *pmx_vpn_runner_create(void) {
-    return (pmx_vpn_runner *)calloc(1, sizeof(pmx_vpn_runner));
+    pmx_vpn_runner *r = (pmx_vpn_runner *)calloc(1, sizeof(*r));
+    if (r == NULL) {
+        return NULL;
+    }
+    r->mutex = pmx_mutex_create();
+    if (r->mutex == NULL) {
+        free(r);
+        return NULL;
+    }
+    r->start_limit_ms = PMX_OVPN_START_MS;
+    pmx_ovpn_secret_sweep();
+    return r;
+}
+
+void pmx_vpn_runner_set_start_limit(pmx_vpn_runner *r, uint64_t ms) {
+    r->start_limit_ms = ms;
 }
 
 void pmx_vpn_runner_destroy(pmx_vpn_runner *r) {
@@ -116,15 +168,118 @@ void pmx_vpn_runner_destroy(pmx_vpn_runner *r) {
         return;
     }
     for (size_t i = 0; i < PMX_VPN_MAX_TRACKED; i++) {
-        if (r->entries[i].proc != NULL) {
-            /* Leaving a tunnel process orphaned would be worse than stopping
-             * it: the user expects closing ProxiMight to not silently keep
-             * rerouting their machine. */
-            pmx_proc_free(r->entries[i].proc);
-            r->entries[i].proc = NULL;
-        }
+        /* Leaving a tunnel process orphaned would be worse than stopping it: the
+         * user expects closing ProxiMight to not silently keep rerouting their
+         * machine. */
+        ovpn_rest rest = take_rest(&r->entries[i]);
+        end_rest(&rest);
     }
+    pmx_mutex_destroy(r->mutex);
+    pmx_protect_wipe(r, sizeof(*r));
     free(r);
+}
+
+/* Record how a start or stop ended. */
+static pmx_status settle(pmx_vpn_runner *r, vpn_entry *e, pmx_vpn_state state,
+                         const char *message, pmx_status st) {
+    pmx_mutex_lock(r->mutex);
+    e->state = state;
+    e->busy = false;
+    pmx_strlcpy(e->message, message, sizeof(e->message));
+    pmx_mutex_unlock(r->mutex);
+    if (state == PMX_VPN_FAILED) {
+        PMX_LOGE("[vpn] %s", message);
+    } else {
+        PMX_LOGI("[vpn] %s", message);
+    }
+    return st;
+}
+
+static pmx_status wireguard_up(pmx_vpn_runner *r, vpn_entry *e, const pmx_vpn *v,
+                               const pmx_vpn_client *client) {
+    char msg[PMX_MAX_MSG];
+    if (!pmx_proc_is_elevated()) {
+        return settle(r, e, PMX_VPN_FAILED,
+                      "WireGuard needs Administrator to install the tunnel "
+                      "service. Restart ProxiMight as administrator.",
+                      PMX_ERR_PERMISSION);
+    }
+    char cmd[PMX_MAX_PATH * 2 + 128];
+    const char *const args[] = {"/installtunnelservice", v->config_path};
+    if (pmx_vpn_command(cmd, sizeof(cmd), client->path, args, 2) != PMX_OK) {
+        return settle(r, e, PMX_VPN_FAILED,
+                      "the path of the config or of wireguard.exe cannot be used",
+                      PMX_ERR_INVALID_ARG);
+    }
+    char out[512];
+    int code = -1;
+    pmx_status st = pmx_proc_run(cmd, 20000, &code, out, sizeof(out));
+    if (st == PMX_OK && code == 0) {
+        snprintf(msg, sizeof(msg),
+                 "tunnel service '%s' installed (handshake not verified)",
+                 e->tunnel_name);
+        return settle(r, e, PMX_VPN_RUNNING, msg, PMX_OK);
+    }
+    snprintf(msg, sizeof(msg), "wireguard.exe exited %d%s%.120s", code,
+             out[0] ? ": " : "", out);
+    return settle(r, e, PMX_VPN_FAILED, msg, PMX_ERR_STATE);
+}
+
+static pmx_status openvpn_up(pmx_vpn_runner *r, vpn_entry *e, const pmx_vpn *v,
+                             const pmx_vpn_client *client) {
+    char msg[PMX_MAX_MSG];
+    pmx_status st = pmx_vpn_check_control(v->config_path, msg, sizeof(msg));
+    if (st != PMX_OK) {
+        return settle(r, e, PMX_VPN_FAILED, msg, st);
+    }
+
+    pmx_ovpn_secret secret;
+    pmx_port port = 0;
+    st = pmx_ovpn_secret_create(&secret);
+    if (st == PMX_OK) {
+        st = pmx_ovpn_free_port(&port);
+    }
+    if (st != PMX_OK) {
+        pmx_ovpn_secret_wipe(&secret);
+        return settle(r, e, PMX_VPN_FAILED,
+                      "could not prepare OpenVPN's control port, so it was not "
+                      "started",
+                      st);
+    }
+
+    char cmd[PMX_MAX_PATH * 4 + 128];
+    char port_text[8];
+    snprintf(port_text, sizeof(port_text), "%u", (unsigned)port);
+    if (pmx_vpn_openvpn_command(cmd, sizeof(cmd), client->path, v->config_path,
+                                port_text, secret.path) != PMX_OK) {
+        pmx_ovpn_secret_wipe(&secret);
+        return settle(r, e, PMX_VPN_FAILED,
+                      "the path of the config or of openvpn.exe cannot be used",
+                      PMX_ERR_INVALID_ARG);
+    }
+    pmx_proc *proc = NULL;
+    st = pmx_proc_spawn(cmd, &proc);
+    if (st != PMX_OK) {
+        pmx_ovpn_secret_wipe(&secret);
+        return settle(r, e, PMX_VPN_FAILED,
+                      st == PMX_ERR_PERMISSION
+                          ? "openvpn.exe needs administrator rights. Restart "
+                            "ProxiMight as administrator."
+                          : "could not start openvpn.exe",
+                      st);
+    }
+
+    /* pmx_vpn_runner_poll() deletes the file as soon as OpenVPN has read it. */
+    pmx_mutex_lock(r->mutex);
+    e->proc = proc;
+    e->mgmt_port = port;
+    e->secret = secret;
+    e->started_ms = pmx_now_ms();
+    e->checked_ms = 0;
+    pmx_mutex_unlock(r->mutex);
+    pmx_protect_wipe(&secret, sizeof(secret));
+    snprintf(msg, sizeof(msg), "OpenVPN client started for '%s'", v->label);
+    return settle(r, e, PMX_VPN_STARTING, msg, PMX_OK);
 }
 
 pmx_status pmx_vpn_up(pmx_vpn_runner *r, const pmx_vpn *v,
@@ -140,78 +295,22 @@ pmx_status pmx_vpn_up(pmx_vpn_runner *r, const pmx_vpn *v,
         return PMX_ERR_INVALID_ARG;
     }
 
+    pmx_mutex_lock(r->mutex);
     vpn_entry *e = entry_for(r, v->id, true);
-    if (e == NULL) {
+    if (e == NULL || e->busy) {
+        pmx_mutex_unlock(r->mutex);
         return PMX_ERR_STATE;
     }
+    e->busy = true;
     e->kind = v->kind;
-    e->stopping = false;
-
-    if (v->kind == PMX_VPN_WIREGUARD) {
-        if (!pmx_proc_is_elevated()) {
-            e->state = PMX_VPN_FAILED;
-            pmx_strlcpy(e->message,
-                        "WireGuard needs Administrator to install the tunnel "
-                        "service — restart ProxiMight elevated.",
-                        sizeof(e->message));
-            PMX_LOGW("[vpn] %s", e->message);
-            return PMX_ERR_PERMISSION;
-        }
-        base_name_no_ext(v->config_path, e->tunnel_name, sizeof(e->tunnel_name));
-
-        char cmd[PMX_MAX_PATH + 128];
-        snprintf(cmd, sizeof(cmd), "\"%s\" /installtunnelservice \"%s\"",
-                 client->path, v->config_path);
-        char out[512];
-        int code = -1;
-        e->state = PMX_VPN_STARTING;
-        pmx_status st = pmx_proc_run(cmd, 20000, &code, out, sizeof(out));
-        if (st == PMX_OK && code == 0) {
-            e->state = PMX_VPN_RUNNING;
-            snprintf(e->message, sizeof(e->message),
-                     "tunnel service '%s' installed (handshake not verified)",
-                     e->tunnel_name);
-            PMX_LOGI("[vpn] WireGuard tunnel '%s' up", e->tunnel_name);
-            return PMX_OK;
-        }
-        e->state = PMX_VPN_FAILED;
-        snprintf(e->message, sizeof(e->message), "wireguard.exe exited %d%s%s",
-                 code, out[0] ? ": " : "", out);
-        PMX_LOGE("[vpn] %s", e->message);
-        return PMX_ERR_STATE;
-    }
-
-    /* OpenVPN: long-running child; the interactive service does the
-     * privileged work. --management gives us a socket to ask whether the
-     * tunnel actually came up, rather than assuming it did. */
-    if (e->mgmt_port == 0) {
-        size_t slot = (size_t)(e - r->entries);
-        e->mgmt_port = (pmx_port)(PMX_OVPN_MGMT_BASE + slot);
-    }
-    char cmd[PMX_MAX_PATH + 128];
-    snprintf(cmd, sizeof(cmd), "\"%s\" --config \"%s\" --management 127.0.0.1 %u",
-             client->path, v->config_path, (unsigned)e->mgmt_port);
-    if (e->proc != NULL) {
-        pmx_proc_free(e->proc);
-        e->proc = NULL;
-    }
     e->state = PMX_VPN_STARTING;
-    pmx_status st = pmx_proc_spawn(cmd, &e->proc);
-    if (st != PMX_OK) {
-        e->state = PMX_VPN_FAILED;
-        pmx_strlcpy(e->message,
-                    st == PMX_ERR_PERMISSION
-                        ? "openvpn.exe needs elevation (is the interactive "
-                          "service running?)"
-                        : "could not start openvpn.exe",
-                    sizeof(e->message));
-        PMX_LOGE("[vpn] %s", e->message);
-        return st;
-    }
-    pmx_strlcpy(e->message, "openvpn client started (handshake not verified)",
-                sizeof(e->message));
-    PMX_LOGI("[vpn] OpenVPN client started for '%s'", v->label);
-    return PMX_OK;
+    base_name_no_ext(v->config_path, e->tunnel_name, sizeof(e->tunnel_name));
+    ovpn_rest old = take_rest(e); /* started again without a stop */
+    pmx_mutex_unlock(r->mutex);
+    end_rest(&old);
+
+    return v->kind == PMX_VPN_WIREGUARD ? wireguard_up(r, e, v, client)
+                                        : openvpn_up(r, e, v, client);
 }
 
 pmx_status pmx_vpn_down(pmx_vpn_runner *r, const pmx_vpn *v,
@@ -219,69 +318,106 @@ pmx_status pmx_vpn_down(pmx_vpn_runner *r, const pmx_vpn *v,
     if (r == NULL || v == NULL) {
         return PMX_ERR_INVALID_ARG;
     }
+    if (v->kind == PMX_VPN_WIREGUARD && (client == NULL || !client->found)) {
+        return PMX_ERR_NOT_FOUND;
+    }
+    pmx_mutex_lock(r->mutex);
     vpn_entry *e = entry_for(r, v->id, false);
-    if (e == NULL) {
-        return PMX_OK; /* never started */
+    if (e == NULL || e->busy) {
+        pmx_status st = e == NULL ? PMX_OK /* never started */ : PMX_ERR_STATE;
+        pmx_mutex_unlock(r->mutex);
+        return st;
     }
-    e->stopping = true;
+    e->busy = true;
+    if (e->tunnel_name[0] == '\0') {
+        base_name_no_ext(v->config_path, e->tunnel_name, sizeof(e->tunnel_name));
+    }
+    ovpn_rest rest = take_rest(e);
+    pmx_mutex_unlock(r->mutex);
+    end_rest(&rest);
 
+    char msg[PMX_MAX_MSG];
     if (v->kind == PMX_VPN_WIREGUARD) {
-        if (client == NULL || !client->found) {
-            return PMX_ERR_NOT_FOUND;
-        }
-        if (e->tunnel_name[0] == '\0') {
-            base_name_no_ext(v->config_path, e->tunnel_name,
-                             sizeof(e->tunnel_name));
-        }
-        char cmd[PMX_MAX_PATH + 128];
-        snprintf(cmd, sizeof(cmd), "\"%s\" /uninstalltunnelservice \"%s\"",
-                 client->path, e->tunnel_name);
-        int code = -1;
+        char cmd[PMX_MAX_PATH + 256];
         char out[256];
-        pmx_proc_run(cmd, 20000, &code, out, sizeof(out));
-        e->state = PMX_VPN_DOWN;
-        pmx_strlcpy(e->message, "tunnel service removed", sizeof(e->message));
-        PMX_LOGI("[vpn] WireGuard tunnel '%s' down", e->tunnel_name);
-        return PMX_OK;
+        int code = -1;
+        const char *const args[] = {"/uninstalltunnelservice", e->tunnel_name};
+        pmx_status st = pmx_vpn_command(cmd, sizeof(cmd), client->path, args, 2);
+        if (st == PMX_OK) {
+            st = pmx_proc_run(cmd, 20000, &code, out, sizeof(out));
+        }
+        if (st != PMX_OK || code != 0) {
+            /* Saying "down" here would hide a tunnel that is still up. */
+            snprintf(msg, sizeof(msg),
+                     "tunnel service '%s' could not be removed (exit %d)",
+                     e->tunnel_name, code);
+            return settle(r, e, PMX_VPN_FAILED, msg, PMX_ERR_STATE);
+        }
+        snprintf(msg, sizeof(msg), "tunnel service '%s' removed", e->tunnel_name);
+        return settle(r, e, PMX_VPN_DOWN, msg, PMX_OK);
     }
+    snprintf(msg, sizeof(msg), "OpenVPN client stopped for '%s'", v->label);
+    return settle(r, e, PMX_VPN_DOWN, msg, PMX_OK);
+}
 
-    if (e->proc != NULL) {
-        pmx_proc_free(e->proc); /* kills if still running */
-        e->proc = NULL;
+/* One look at a running child, with the lock held. Returns true when it is over
+ * and `rest` has to be ended. */
+static bool poll_openvpn(vpn_entry *e, uint64_t now, uint64_t limit_ms,
+                         ovpn_rest *rest) {
+    if (!pmx_proc_running(e->proc)) {
+        snprintf(e->message, sizeof(e->message),
+                 "openvpn exited (code %d)%s", pmx_proc_exit_code(e->proc),
+                 pmx_proc_is_elevated()
+                     ? ". Check its config."
+                     : ". It usually needs ProxiMight to run as administrator.");
+        e->state = PMX_VPN_FAILED;
+        *rest = take_rest(e);
+        return true;
     }
-    e->state = PMX_VPN_DOWN;
-    pmx_strlcpy(e->message, "openvpn client stopped", sizeof(e->message));
-    PMX_LOGI("[vpn] OpenVPN client stopped for '%s'", v->label);
-    return PMX_OK;
+    if (e->secret.path[0] == '\0' && e->state == PMX_VPN_RUNNING) {
+        return false;
+    }
+    if (now - e->checked_ms < PMX_OVPN_CHECK_MS) {
+        return false;
+    }
+    e->checked_ms = now;
+    if (e->state == PMX_VPN_RUNNING ||
+        pmx_ovpn_port_is_ours(e->mgmt_port, pmx_proc_pid(e->proc))) {
+        /* The port is open, so the password has been read. */
+        e->state = PMX_VPN_RUNNING;
+        pmx_ovpn_secret_drop_file(&e->secret);
+    } else if (now - e->started_ms > limit_ms) {
+        pmx_strlcpy(e->message,
+                    "openvpn did not open its control port in time, so it was "
+                    "stopped. A config that asks for a password needs a file "
+                    "with auth-user-pass or askpass.",
+                    sizeof(e->message));
+        e->state = PMX_VPN_FAILED;
+        *rest = take_rest(e);
+        return true;
+    }
+    return false;
 }
 
 void pmx_vpn_runner_poll(pmx_vpn_runner *r) {
     if (r == NULL) {
         return;
     }
+    uint64_t now = pmx_now_ms();
     for (size_t i = 0; i < PMX_VPN_MAX_TRACKED; i++) {
         vpn_entry *e = &r->entries[i];
-        if (!e->used || e->proc == NULL) {
-            continue;
+        ovpn_rest rest;
+        char msg[PMX_MAX_MSG];
+        pmx_mutex_lock(r->mutex);
+        bool over = e->used && !e->busy && e->proc != NULL &&
+                    poll_openvpn(e, now, r->start_limit_ms, &rest);
+        if (over) {
+            pmx_strlcpy(msg, e->message, sizeof(msg));
         }
-        if (pmx_proc_running(e->proc)) {
-            if (e->state == PMX_VPN_STARTING) {
-                e->state = PMX_VPN_RUNNING;
-            }
-            continue;
-        }
-        /* The child exited on its own. */
-        int code = pmx_proc_exit_code(e->proc);
-        pmx_proc_free(e->proc);
-        e->proc = NULL;
-        if (e->stopping) {
-            e->state = PMX_VPN_DOWN;
-        } else {
-            e->state = PMX_VPN_FAILED;
-            snprintf(e->message, sizeof(e->message),
-                     "openvpn exited unexpectedly (code %d) — check its log",
-                     code);
-            PMX_LOGW("[vpn] %s", e->message);
+        pmx_mutex_unlock(r->mutex);
+        if (over) {
+            end_rest(&rest);
+            PMX_LOGW("[vpn] %s", msg);
         }
     }
 }
@@ -290,16 +426,24 @@ pmx_vpn_state pmx_vpn_runner_state(pmx_vpn_runner *r, pmx_id vpn_id) {
     if (r == NULL) {
         return PMX_VPN_DOWN;
     }
+    pmx_mutex_lock(r->mutex);
     vpn_entry *e = entry_for(r, vpn_id, false);
-    return e != NULL ? e->state : PMX_VPN_DOWN;
+    pmx_vpn_state st = e != NULL ? e->state : PMX_VPN_DOWN;
+    pmx_mutex_unlock(r->mutex);
+    return st;
 }
 
 const char *pmx_vpn_runner_message(pmx_vpn_runner *r, pmx_id vpn_id) {
     if (r == NULL) {
         return "";
     }
+    pmx_mutex_lock(r->mutex);
     vpn_entry *e = entry_for(r, vpn_id, false);
-    return (e != NULL) ? e->message : "";
+    if (e != NULL) {
+        pmx_strlcpy(e->shown, e->message, sizeof(e->shown));
+    }
+    pmx_mutex_unlock(r->mutex);
+    return e != NULL ? e->shown : "";
 }
 
 /* ------------------------------------------- handshake verification ------ */
@@ -384,7 +528,7 @@ pmx_status pmx_wg_parse_dump(const char *text, uint64_t now_epoch,
                        : 0;
     out->connected = (age <= PMX_WG_HANDSHAKE_FRESH_S);
     snprintf(out->detail, sizeof(out->detail),
-             "handshake %llus ago • rx %llu / tx %llu bytes",
+             "handshake %llus ago, rx %llu / tx %llu bytes",
              (unsigned long long)age, (unsigned long long)out->rx_bytes,
              (unsigned long long)out->tx_bytes);
     return PMX_OK;
@@ -421,7 +565,7 @@ pmx_status pmx_ovpn_parse_state(const char *text, pmx_vpn_status *out) {
         if (n > 2 && f[2][0] != '\0' && strcmp(f[2], "SUCCESS") != 0) {
             snprintf(out->detail, sizeof(out->detail), "%s (%s)", f[1], f[2]);
         } else if (out->assigned_ip[0] != '\0') {
-            snprintf(out->detail, sizeof(out->detail), "%s • %s", f[1],
+            snprintf(out->detail, sizeof(out->detail), "%s, %s", f[1],
                      out->assigned_ip);
         } else {
             pmx_strlcpy(out->detail, f[1], sizeof(out->detail));
@@ -436,6 +580,45 @@ pmx_status pmx_ovpn_parse_state(const char *text, pmx_vpn_status *out) {
     return PMX_OK;
 }
 
+static pmx_status wireguard_query(const char *tunnel, const pmx_vpn_client *client,
+                                  pmx_vpn_status *out) {
+    if (client == NULL || !client->found) {
+        pmx_strlcpy(out->detail, "WireGuard client not found",
+                    sizeof(out->detail));
+        return PMX_ERR_NOT_FOUND;
+    }
+    /* wg.exe ships beside wireguard.exe. */
+    char wg[PMX_MAX_PATH + 8];
+    pmx_strlcpy(wg, client->path, PMX_MAX_PATH);
+    char *slash = strrchr(wg, '\\');
+    if (slash == NULL) {
+        slash = strrchr(wg, '/');
+    }
+    char *name = slash != NULL ? slash + 1 : wg;
+    pmx_strlcpy(name, "wg.exe", sizeof(wg) - (size_t)(name - wg));
+
+    /* The tunnel's name comes from a file name, so it can hold spaces. */
+    char cmd[PMX_MAX_PATH + 256];
+    const char *const args[] = {"show", tunnel, "dump"};
+    char text[4096];
+    int code = -1;
+    pmx_status st = pmx_vpn_command(cmd, sizeof(cmd), wg, args, 3);
+    if (st == PMX_OK) {
+        st = pmx_proc_run(cmd, 5000, &code, text, sizeof(text));
+    }
+    if (st == PMX_OK && code == 0) {
+        st = pmx_wg_parse_dump(text, (uint64_t)time(NULL), out);
+    } else {
+        snprintf(out->detail, sizeof(out->detail),
+                 "wg show failed (exit %d). It usually needs Administrator.",
+                 code);
+        st = PMX_ERR_STATE;
+    }
+    /* The dump starts with the tunnel's private key. */
+    pmx_protect_wipe(text, sizeof(text));
+    return st;
+}
+
 pmx_status pmx_vpn_query_status(pmx_vpn_runner *r, const pmx_vpn *v,
                                 const pmx_vpn_client *client,
                                 pmx_vpn_status *out) {
@@ -444,85 +627,39 @@ pmx_status pmx_vpn_query_status(pmx_vpn_runner *r, const pmx_vpn *v,
     }
     memset(out, 0, sizeof(*out));
 
+    char tunnel[sizeof(((vpn_entry *)0)->tunnel_name)] = "";
+    char password[PMX_OVPN_PASSWORD_LEN + 1] = "";
+    pmx_port port = 0;
+    uint32_t pid = 0;
+    pmx_mutex_lock(r->mutex);
     vpn_entry *e = entry_for(r, v->id, false);
+    if (e != NULL) {
+        pmx_strlcpy(tunnel, e->tunnel_name, sizeof(tunnel));
+        if (e->proc != NULL && !e->busy) {
+            pmx_strlcpy(password, e->secret.password, sizeof(password));
+            port = e->mgmt_port;
+            pid = pmx_proc_pid(e->proc);
+        }
+    }
+    pmx_mutex_unlock(r->mutex);
     if (e == NULL) {
         pmx_strlcpy(out->detail, "not started by ProxiMight",
                     sizeof(out->detail));
         return PMX_ERR_NOT_FOUND;
     }
-
     if (v->kind == PMX_VPN_WIREGUARD) {
-        if (client == NULL || !client->found) {
-            pmx_strlcpy(out->detail, "WireGuard client not found",
-                        sizeof(out->detail));
-            return PMX_ERR_NOT_FOUND;
-        }
-        if (e->tunnel_name[0] == '\0') {
-            base_name_no_ext(v->config_path, e->tunnel_name,
-                             sizeof(e->tunnel_name));
-        }
-        /* wg.exe ships beside wireguard.exe. */
-        char dir[PMX_MAX_PATH];
-        pmx_strlcpy(dir, client->path, sizeof(dir));
-        char *slash = strrchr(dir, '\\');
-        if (slash == NULL) {
-            slash = strrchr(dir, '/');
-        }
-        if (slash != NULL) {
-            *slash = '\0';
-        } else {
-            dir[0] = '\0';
-        }
-
-        char cmd[PMX_MAX_PATH + 128];
-        /* Quote the tunnel name like every other interpolation here: it comes
-         * from the config FILENAME, so "US East.conf" would otherwise split
-         * into two arguments and wg would fail with a misleading
-         * "usually needs Administrator". */
-        snprintf(cmd, sizeof(cmd), "\"%s\\wg.exe\" show \"%s\" dump", dir,
-                 e->tunnel_name);
-        char text[4096];
-        int code = -1;
-        pmx_status st = pmx_proc_run(cmd, 5000, &code, text, sizeof(text));
-        if (st != PMX_OK || code != 0) {
-            snprintf(out->detail, sizeof(out->detail),
-                     "wg show failed (exit %d) — usually needs Administrator",
-                     code);
-            return PMX_ERR_STATE;
-        }
-        return pmx_wg_parse_dump(text, (uint64_t)time(NULL), out);
+        return wireguard_query(tunnel, client, out);
     }
-
-    /* OpenVPN: ask the management socket. */
-    if (e->mgmt_port == 0) {
-        pmx_strlcpy(out->detail, "no management port for this tunnel",
+    if (port == 0) {
+        pmx_strlcpy(out->detail, "the OpenVPN client is not running",
                     sizeof(out->detail));
         return PMX_ERR_STATE;
     }
-    pmx_socket s = PMX_INVALID_SOCKET;
-    if (pmx_tcp_connect("127.0.0.1", e->mgmt_port, 1500, &s) != PMX_OK) {
-        pmx_strlcpy(out->detail,
-                    "management socket unreachable (is the client running?)",
-                    sizeof(out->detail));
-        return PMX_ERR_NET;
-    }
-    pmx_send_all(s, "state\n", 6);
 
-    char buf[4096];
-    size_t total = 0;
-    for (int i = 0; i < 8 && total < sizeof(buf) - 1; i++) {
-        size_t got = 0;
-        if (pmx_recv_some(s, buf + total, sizeof(buf) - 1 - total, &got, 400) !=
-            PMX_OK) {
-            break;
-        }
-        total += got;
-        buf[total] = '\0';
-        if (strstr(buf, "\nEND") != NULL || strstr(buf, "\rEND") != NULL) {
-            break;
-        }
-    }
-    buf[total] = '\0';
-    pmx_socket_close(s);
-    return pmx_ovpn_parse_state(buf, out);
+    char reply[4096];
+    pmx_status st = pmx_ovpn_ask(port, pid, password, "state", PMX_OVPN_ASK_MS,
+                                 reply, sizeof(reply), out->detail,
+                                 sizeof(out->detail));
+    pmx_protect_wipe(password, sizeof(password));
+    return st == PMX_OK ? pmx_ovpn_parse_state(reply, out) : st;
 }
