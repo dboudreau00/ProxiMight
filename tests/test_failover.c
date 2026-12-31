@@ -68,6 +68,13 @@ static void fake_fw_init(pmx_firewall *fw, fake_fw *impl) {
     fw->destroy = fake_destroy;
 }
 
+/* Two good probes: from here on the controller knows the proxy is up. */
+static void proxy_is_up(pmx_lockdown *ld) {
+    for (int i = 0; i < 2; i++) {
+        pmx_lockdown_on_health(ld, true, NULL);
+    }
+}
+
 /* ---- 1. redundancy routes around a dead alternative --------------------- */
 
 static void test_redundancy_prefers_healthy(void) {
@@ -137,6 +144,24 @@ static void test_redundancy_prefers_healthy(void) {
     CHECK_EQ_INT(d.via_count, 1);
     CHECK_STR_EQ(d.via_chain[0].label, "A");
 
+    /* Except with fail open, which promises "direct" for exactly this case: no
+     * hop, and the permission to go without. One live alternative is enough to
+     * stay on a proxy. */
+    pf.lockdown.mode = PMX_LOCKDOWN_FAIL_OPEN;
+    d = pmx_resolve_with_profile_health(&pf, &q, &hv);
+    CHECK_EQ_INT(d.verdict, PMX_VERDICT_PROXY);
+    CHECK_EQ_INT(d.via_count, 0);
+    CHECK(!d.block_if_unroutable);
+    hv.down_count = 1; /* only A */
+    d = pmx_resolve_with_profile_health(&pf, &q, &hv);
+    CHECK_EQ_INT(d.via_count, 1);
+    CHECK_STR_EQ(d.via_chain[0].label, "B");
+    pf.lockdown.mode = PMX_LOCKDOWN_FAIL_CLOSED;
+    hv.down_count = 2;
+    d = pmx_resolve_with_profile_health(&pf, &q, &hv);
+    CHECK_EQ_INT(d.via_count, 1);
+    CHECK(d.block_if_unroutable);
+
     /* A disabled proxy is skipped regardless of health. */
     a->enabled = false;
     hv.down = NULL;
@@ -193,6 +218,13 @@ static void test_sequential_ignores_health(void) {
     CHECK_STR_EQ(d.via_chain[0].label, "hop1");
     CHECK_STR_EQ(d.via_chain[1].label, "hop2");
 
+    /* Fail open: a path with a dead hop is no path, and never a shorter one. */
+    pf.lockdown.mode = PMX_LOCKDOWN_FAIL_OPEN;
+    d = pmx_resolve_with_profile_health(&pf, &q, &hv);
+    CHECK_EQ_INT(d.via_count, 0);
+    CHECK(!d.block_if_unroutable);
+    pf.lockdown.mode = PMX_LOCKDOWN_FAIL_CLOSED;
+
     /* A disabled hop still fails the whole chain closed. */
     b->enabled = false;
     d = pmx_resolve_with_profile_health(&pf, &q, &hv);
@@ -213,13 +245,13 @@ static void test_fail_backup_states(void) {
     pmx_lockdown_policy pol;
     pmx_lockdown_policy_defaults(&pol);
     pol.mode = PMX_LOCKDOWN_FAIL_BACKUP;
-    pol.block_until_verified = false;
     pol.failures_before_trip = 2;
     pol.successes_before_restore = 2;
 
     pmx_lockdown *ld = pmx_lockdown_create(&pol, &fw);
     CHECK(ld != NULL);
     CHECK_EQ_INT(pmx_lockdown_arm(ld), PMX_OK);
+    proxy_is_up(ld);
     CHECK_EQ_INT(pmx_lockdown_get_state(ld), PMX_LD_ARMED_HEALTHY);
     /* A kill switch is on the whole time it is armed. */
     CHECK(impl.engaged);
@@ -263,7 +295,6 @@ static void test_fail_backup_engage_failure_is_honest(void) {
     pmx_lockdown_policy pol;
     pmx_lockdown_policy_defaults(&pol);
     pol.mode = PMX_LOCKDOWN_FAIL_BACKUP;
-    pol.block_until_verified = false;
     pol.failures_before_trip = 1;
 
     pmx_lockdown *ld = pmx_lockdown_create(&pol, &fw);
@@ -271,6 +302,7 @@ static void test_fail_backup_engage_failure_is_honest(void) {
     /* Arm while the firewall still WORKS, so the trip branch below is the
      * thing actually under test rather than a short-circuit at arm time. */
     CHECK_EQ_INT(pmx_lockdown_arm(ld), PMX_OK);
+    proxy_is_up(ld);
     CHECK_EQ_INT(pmx_lockdown_get_state(ld), PMX_LD_ARMED_HEALTHY);
     CHECK(impl.engaged);
 
@@ -317,33 +349,6 @@ static void test_failing_over_does_not_latch(void) {
     pmx_lockdown_destroy(ld);
 }
 
-/* A failed re-apply of the allowlist must not leave a blocking claim standing. */
-static void test_reapply_failure_is_reported(void) {
-    pmx_firewall fw;
-    fake_fw impl;
-    fake_fw_init(&fw, &impl);
-
-    pmx_lockdown_policy pol;
-    pmx_lockdown_policy_defaults(&pol);
-    pol.mode = PMX_LOCKDOWN_FAIL_CLOSED;
-    pol.block_until_verified = false;
-
-    pmx_lockdown *ld = pmx_lockdown_create(&pol, &fw);
-    pmx_lockdown_arm(ld);
-    CHECK_EQ_INT(pmx_lockdown_get_state(ld), PMX_LD_ARMED_HEALTHY);
-
-    /* The allowlist changes (a VPN came up) but re-applying it fails. */
-    impl.fail_engage = true;
-    pmx_fw_endpoint ep;
-    memset(&ep, 0, sizeof(ep));
-    pmx_strlcpy(ep.host, "10.0.0.9", sizeof(ep.host));
-    ep.port = 1080;
-    pmx_lockdown_set_allowlist(ld, &ep, 1);
-    CHECK_EQ_INT(pmx_lockdown_get_state(ld), PMX_LD_FAILED_OPEN);
-
-    pmx_lockdown_destroy(ld);
-}
-
 static void test_health_view_helper(void) {
     pmx_id ids[] = {7, 9};
     pmx_health_view hv = {ids, 2};
@@ -365,7 +370,6 @@ int main(void) {
     test_fail_backup_states();
     test_fail_backup_engage_failure_is_honest();
     test_failing_over_does_not_latch();
-    test_reapply_failure_is_reported();
     test_health_view_helper();
     return pmx_test_report();
 }

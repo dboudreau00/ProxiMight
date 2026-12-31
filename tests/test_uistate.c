@@ -6,6 +6,7 @@
  */
 #include "proximight/pmx.h"
 #include "pmx_test.h"
+#include "../src/core/pmx_fs.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -22,6 +23,8 @@ static void test_defaults(void) {
     CHECK(!st.maximized);
     CHECK(st.log_autoscroll);
     CHECK(!st.minimize_to_tray);
+    CHECK(!st.real_reviewed);
+    CHECK(!st.real_traffic); /* nobody gets real traffic without asking for it */
 }
 
 static void test_roundtrip(void) {
@@ -36,6 +39,8 @@ static void test_roundtrip(void) {
     st.maximized = true;
     st.log_autoscroll = false;
     st.minimize_to_tray = true;
+    st.real_traffic = true;
+    st.real_reviewed = true;
 
     char *json = NULL;
     CHECK_EQ_INT(pmx_uistate_to_json(&st, &json), PMX_OK);
@@ -54,6 +59,8 @@ static void test_roundtrip(void) {
     CHECK(back.maximized);
     CHECK(!back.log_autoscroll);
     CHECK(back.minimize_to_tray);
+    CHECK(back.real_traffic);
+    CHECK(back.real_reviewed);
 }
 
 static void test_unset_position_roundtrip(void) {
@@ -131,6 +138,12 @@ static void test_hostile_values_clamped(void) {
     CHECK(st.dark);
     CHECK_EQ_INT(st.nav, 0);
 
+    /* Only a real "true" turns real traffic on. */
+    CHECK_EQ_INT(pmx_uistate_from_json(
+                     &st, "{\"format\":\"pmxui\",\"real_traffic\":1}"),
+                 PMX_OK);
+    CHECK(!st.real_traffic);
+
     /* Negative nav clamps up to 0. */
     CHECK_EQ_INT(pmx_uistate_from_json(&st, "{\"format\":\"pmxui\",\"nav\":-5}"),
                  PMX_OK);
@@ -151,10 +164,17 @@ static void test_file_roundtrip(void) {
     CHECK(!back.dark);
     remove(path);
 
-    /* Missing file: PMX_ERR_IO and defaults. */
+    /* A user name outside the code page of this PC. */
+    const char *utf8 = "test_uistate_\xE2\x98\x83_\xD0\x96.json";
+    CHECK_EQ_INT(pmx_uistate_save(&st, utf8), PMX_OK);
+    CHECK_EQ_INT(pmx_uistate_load(&back, utf8), PMX_OK);
+    CHECK_EQ_INT(back.nav, 3);
+    CHECK(pmx_fs_remove(utf8));
+
+    /* Missing file: PMX_ERR_NOT_FOUND and defaults. */
     memset(&back, 0xCD, sizeof(back));
     CHECK_EQ_INT(pmx_uistate_load(&back, "definitely_missing_uistate.json"),
-                 PMX_ERR_IO);
+                 PMX_ERR_NOT_FOUND);
     CHECK(back.dark);
     CHECK_EQ_INT(back.win_w, 1200);
 }

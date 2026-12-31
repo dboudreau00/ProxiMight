@@ -42,4 +42,10 @@ static int pmx_test_report(void) {
     return pmx__fails ? 1 : 0;
 }
 
+/* Use as `return pmx_test_skip("why")` when this machine cannot run the test.
+ * CTest reports 77 as "Skipped" (SKIP_RETURN_CODE in tests/CMakeLists.txt). A
+ * check that already failed still fails the test. */
+#define pmx_test_skip(why)                                                      \
+    (printf("SKIPPED: %s\n", (why)), pmx__fails ? 1 : 77)
+
 #endif /* PMX_TEST_H */

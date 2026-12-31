@@ -52,6 +52,10 @@ void pmx_thread_join(pmx_thread *t) {
     free(t);
 }
 
+bool pmx_thread_ended(pmx_thread *t) {
+    return t == NULL || WaitForSingleObject(t->handle, 0) == WAIT_OBJECT_0;
+}
+
 pmx_mutex *pmx_mutex_create(void) {
     pmx_mutex *m = (pmx_mutex *)malloc(sizeof(*m));
     if (m != NULL) {
@@ -95,6 +99,7 @@ struct pmx_thread {
     pthread_t thread;
     pmx_thread_fn fn;
     void *arg;
+    bool ended;
 };
 struct pmx_mutex {
     pthread_mutex_t m;
@@ -106,6 +111,7 @@ struct pmx_cond {
 static void *pmx_thread_trampoline(void *param) {
     pmx_thread *t = (pmx_thread *)param;
     t->fn(t->arg);
+    __atomic_store_n(&t->ended, true, __ATOMIC_RELEASE);
     return NULL;
 }
 
@@ -133,6 +139,10 @@ void pmx_thread_join(pmx_thread *t) {
     }
     pthread_join(t->thread, NULL);
     free(t);
+}
+
+bool pmx_thread_ended(pmx_thread *t) {
+    return t == NULL || __atomic_load_n(&t->ended, __ATOMIC_ACQUIRE);
 }
 
 pmx_mutex *pmx_mutex_create(void) {

@@ -7,240 +7,184 @@
 #include <stdio.h>
 #include <string.h>
 
-void panel_settings(gui_app *app) {
-    const gui_theme *t = &app->theme;
+static void open_data_folder(const gui_app *app, const char *inside) {
+    char dir[PMX_MAX_PATH];
+    pmx_strlcpy(dir, app->profile_path, sizeof(dir));
+    char *bs = strrchr(dir, '\\');
+    char *fs = strrchr(dir, '/');
+    char *cut = (fs != NULL && (bs == NULL || fs > bs)) ? fs : bs;
+    if (cut != NULL) {
+        cut[1] = '\0';
+        snprintf(cut + 1, sizeof(dir) - (size_t)(cut + 1 - dir), "%s", inside);
+        guix_open_folder(dir);
+    }
+}
+
+static void profile_card(gui_app *app, float w) {
     const float s = guix_dpi_scale();
     pmx_profile *pf = pmx_engine_profile(app->engine);
-    pmx_engine_status es;
-    pmx_engine_get_status(app->engine, &es);
+    gui_card_begin("##profile", w, 0);
+    gui_card_title("Profile", 0);
+    gui_field_label("Name");
+    if (gui_text(app, "##label", "Untitled profile", pf->label, sizeof(pf->label)))
+        gui_commit(app, "Rename profile");
+    gui_field_label("File");
+    float cw;
+    guix_content_avail(&cw, NULL);
+    gui_cell(app->profile_path, app->theme.text_dim, GUIX_MONO);
+    gui_vspace(2 * s);
+    igBeginDisabled(!app->dirty);
+    if (gui_primary_button("Save", GUI_ICON_CHECK))
+        gui_act_queue(app, GUI_ACT_SAVE, PMX_ID_NONE);
+    igEndDisabled();
+    gui_flow(gui_button_width("Go back to saved", true, 0));
+    igBeginDisabled(app->es.running);
+    if (gui_secondary_button("Go back to saved", GUI_ICON_UNDO))
+        gui_act_queue(app, GUI_ACT_RELOAD, PMX_ID_NONE);
+    igEndDisabled();
+    if (app->es.running && igIsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        igSetTooltip("Stop the engine first.");
+    gui_flow(gui_button_width("Open folder", true, 0));
+    if (gui_secondary_button("Open folder", GUI_ICON_FOLDER)) open_data_folder(app, "");
+    gui_card_end();
+}
 
-    /* Profile. */
-    if (gui_card_begin("##setprofile", 0)) {
-        gui_section_header(GUI_ICON_LIST, "Profile", NULL);
-        gui_vspace(6 * s);
-        gui_field_label("Working profile file");
-        igPushStyleColor_Vec4(ImGuiCol_Text,
-                              v4(t->text_dim[0], t->text_dim[1], t->text_dim[2], 1));
-        igTextWrapped("%s", app->profile_path);
-        igPopStyleColor(1);
-        gui_vspace(6 * s);
-        gui_field_label("Profile label");
-        gui_input_text("##proflabel", "Profile name", pf->label, sizeof(pf->label),
-                       false);
-        gui_vspace(8 * s);
-        if (gui_primary_button("Save now", GUI_ICON_CHECK)) {
-            gui_app_save(app);
-        }
-        igSameLine(0, 8 * s);
-        if (gui_secondary_button("Reload from disk", GUI_ICON_REFRESH)) {
-            if (pmx_engine_load_profile(app->engine, app->profile_path) == PMX_OK) {
-                gui_app_status(app, "Profile reloaded.");
-            } else {
-                gui_app_status(app, "Reload failed (no saved profile?).");
-            }
-        }
-        igSameLine(0, 8 * s);
-        if (gui_secondary_button("Open data folder", GUI_ICON_GLOBE)) {
-            /* The folder holding the profile, ui.json, exports and logs. */
-            char dir[PMX_MAX_PATH];
-            pmx_strlcpy(dir, app->profile_path, sizeof(dir));
-            char *bs = strrchr(dir, '\\');
-            char *fs = strrchr(dir, '/');
-            char *cut = (fs != NULL && (bs == NULL || fs > bs)) ? fs : bs;
-            if (cut != NULL) {
-                *cut = '\0';
-                guix_open_folder(dir);
-            }
-        }
-        gui_card_end();
-    }
-    gui_vspace(12 * s);
+static void general_card(gui_app *app, float w) {
+    static const char *const themes[] = {"Dark", "Light"};
+    const float s = guix_dpi_scale();
+    pmx_profile_settings *st = &pmx_engine_profile(app->engine)->settings;
+    gui_card_begin("##general", w, 0);
+    gui_card_title("General", 0);
+    int theme = app->dark ? 0 : 1;
+    gui_row_begin("Appearance", NULL, 170 * s, gui_segmented_height());
+    if (gui_segmented("##theme", themes, 2, &theme, NULL, 170 * s))
+        gui_app_set_dark(app, theme == 0);
+    gui_row_end();
+    gui_rule();
+    if (gui_toggle_row("##auto", "Start the engine when ProxiMight opens", NULL,
+                       &st->autostart))
+        gui_commit(app, "Change autostart");
+    gui_rule();
+    if (gui_toggle_row("##tray", "Minimize to the notification area", NULL,
+                       &app->minimize_to_tray))
+        app->ui_dirty = true;
+    gui_card_end();
+}
 
-    /* General. */
-    if (gui_card_begin("##setgeneral", 0)) {
-        gui_section_header(GUI_ICON_GEAR, "General", NULL);
-        gui_vspace(6 * s);
-        igTextUnformatted("Generate demo traffic (stub backend)", NULL);
-        igSameLine(0, 10 * s);
-        gui_toggle("##demotraffic", &pf->settings.demo_traffic);
-        gui_vspace(4 * s);
-        gui_field_label("Demo traffic interval (ms)");
-        gui_input_int("##demoint", &pf->settings.demo_interval_ms, 200, 10000);
-        gui_vspace(8 * s);
-        igTextUnformatted("Resolve DNS through the proxy", NULL);
-        igSameLine(0, 10 * s);
-        gui_toggle("##dnsthrough", &pf->settings.dns_through_proxy);
-        gui_vspace(4 * s);
-        igTextUnformatted("Start proxifying when the app launches", NULL);
-        igSameLine(0, 10 * s);
-        gui_toggle("##autostart", &pf->settings.autostart);
-        gui_vspace(4 * s);
-        igTextUnformatted("Minimize to the tray instead of the taskbar", NULL);
-        igSameLine(0, 10 * s);
-        gui_toggle("##traymin", &app->minimize_to_tray);
-        if (es.running) {
-            gui_vspace(6 * s);
-            igTextDisabled("Demo-traffic changes apply the next time you Start.");
-        }
-        gui_card_end();
-    }
-    gui_vspace(12 * s);
+static void simulation_card(gui_app *app, float w) {
+    const float s = guix_dpi_scale();
+    pmx_profile_settings *st = &pmx_engine_profile(app->engine)->settings;
+    gui_card_begin("##simulation", w, 0);
+    gui_card_title("Simulation", 0);
+    if (gui_toggle_row("##demo", "Make up sample connections", NULL,
+                       &st->demo_traffic))
+        gui_commit(app, "Change simulation");
+    gui_rule();
+    gui_row_begin("Time between samples (ms)",
+                  app->es.running && !app->real_mode ? "Used from the next start" : NULL,
+                  110 * s, 32 * s);
+    igBeginChild_Str("##ms", v2(110 * s, 34 * s), ImGuiChildFlags_NavFlattened, 0);
+    if (gui_number(app, "##demoint", &st->demo_interval_ms, 200, 10000))
+        gui_commit(app, "Change simulation");
+    igEndChild();
+    gui_row_end();
+    gui_card_end();
+}
 
-    /* Keyboard shortcuts. */
-    if (gui_card_begin("##setkeys", 0)) {
-        gui_section_header(GUI_ICON_LIST, "Keyboard shortcuts", NULL);
-        gui_vspace(6 * s);
-        igPushStyleColor_Vec4(ImGuiCol_Text,
-                              v4(t->text_dim[0], t->text_dim[1], t->text_dim[2], 1));
-        igTextUnformatted("Ctrl+S — save the profile", NULL);
-        igTextUnformatted("Ctrl+1 … Ctrl+9 — jump to a section", NULL);
-        igTextUnformatted("Ctrl+P — start / stop proxifying", NULL);
-        igTextUnformatted("Ctrl+Q — quit (the profile is saved on exit)", NULL);
-        igPopStyleColor(1);
-        gui_card_end();
-    }
-    gui_vspace(12 * s);
-
-    /* Checker defaults. */
-    if (gui_card_begin("##setcheck", 0)) {
-        gui_section_header(GUI_ICON_REFRESH, "Proxy checker defaults", NULL);
-        gui_vspace(6 * s);
-        bool changed = false;
-        if (igBeginTable("##ckt", 2, 0, v2(0, 0), 0)) {
-            /* Stretch columns, host wider than port — see the note on ##ldnums in
-             * panel_lockdown.c for why an undeclared column collapses the input. */
-            igTableSetupColumn("h", ImGuiTableColumnFlags_WidthStretch, 0.7f, 0);
-            igTableSetupColumn("p", ImGuiTableColumnFlags_WidthStretch, 0.3f, 0);
-            igTableNextRow(0, 0);
-            igTableSetColumnIndex(0);
-            gui_field_label("Probe host");
-            if (gui_input_text("##ckhost", "example.com",
-                               pf->settings.check.probe_host,
-                               sizeof(pf->settings.check.probe_host), false))
-                changed = true;
-            igTableSetColumnIndex(1);
-            gui_field_label("Probe port");
-            int pp = (int)pf->settings.check.probe_port;
-            if (gui_input_int("##ckport", &pp, 1, 65535)) {
-                pf->settings.check.probe_port = (pmx_port)pp;
-                changed = true;
-            }
-            igEndTable();
-        }
-        gui_vspace(4 * s);
-        gui_field_label("Timeout (ms)");
-        if (gui_input_int("##cktmo", &pf->settings.check.timeout_ms, 500, 30000))
+static void checker_card(gui_app *app, float w) {
+    static const float wide[] = {2.2f, 1};
+    pmx_check_opts *ck = &pmx_engine_profile(app->engine)->settings.check;
+    bool changed = false;
+    gui_card_begin("##checker", w, 0);
+    gui_card_title("Proxy tests", 0);
+    if (gui_grid_begin("##g1", 2, wide)) {
+        gui_grid_next();
+        gui_field_label("Connect through the proxy to");
+        changed |= gui_text(app, "##host", "example.com", ck->probe_host,
+                            sizeof(ck->probe_host));
+        gui_grid_next();
+        gui_field_label("Port");
+        int port = (int)ck->probe_port;
+        if (gui_number(app, "##port", &port, 1, 65535)) {
+            ck->probe_port = (pmx_port)port;
             changed = true;
-        gui_vspace(4 * s);
-        gui_field_label("Egress IP-echo service (used only when egress check is on)");
-        if (gui_input_text("##ckegs", "api.ipify.org",
-                           pf->settings.check.egress_service,
-                           sizeof(pf->settings.check.egress_service), false))
-            changed = true;
-        if (changed) {
-            pmx_checker_set_opts(pmx_engine_checker(app->engine),
-                                 &pf->settings.check);
         }
-        gui_card_end();
+        gui_grid_next();
+        gui_field_label("Outside address service");
+        changed |= gui_text(app, "##echo", "api.ipify.org", ck->egress_service,
+                            sizeof(ck->egress_service));
+        gui_grid_next();
+        gui_field_label("Time limit (ms)");
+        changed |= gui_number(app, "##tmo", &ck->timeout_ms, 500, 30000);
+        gui_grid_end();
     }
-    gui_vspace(12 * s);
-
-    /* Appearance. */
-    if (gui_card_begin("##setappearance", 0)) {
-        gui_section_header(GUI_ICON_GLOBE, "Appearance", NULL);
-        gui_vspace(6 * s);
-        igTextUnformatted("Dark mode", NULL);
-        igSameLine(0, 10 * s);
-        if (gui_toggle("##darkmode", &app->dark)) {
-            if (app->dark) {
-                gui_theme_dark(&app->theme);
-            } else {
-                gui_theme_light(&app->theme);
-            }
-            gui_app_apply_theme(app);
-        }
-        gui_card_end();
+    if (changed) {
+        pmx_checker_set_opts(pmx_engine_checker(app->engine), ck);
+        gui_commit(app, "Change proxy tests");
     }
-    gui_vspace(12 * s);
+    gui_card_end();
+}
 
-    /* Redirection backend. */
-    if (gui_card_begin("##setbackend", 0)) {
-        gui_section_header(GUI_ICON_ROUTE, "Redirection backend", NULL);
-        gui_vspace(6 * s);
-        pmx_backend *be = pmx_engine_backend(app->engine);
-        char line[200];
-        snprintf(line, sizeof(line),
-                 "Active: %s   •   per-app attribution: %s   •   can block: %s   "
-                 "•   redirects traffic: %s",
-                 be ? be->name : "none",
-                 (be && be->caps.per_app) ? "yes" : "no",
-                 (be && be->caps.can_block) ? "yes" : "no",
-                 (be && be->caps.real) ? "yes" : "no");
-        igPushStyleColor_Vec4(ImGuiCol_Text,
-                              v4(t->text_dim[0], t->text_dim[1], t->text_dim[2], 1));
-        igTextWrapped("%s", line);
-        igPopStyleColor(1);
-        gui_vspace(8 * s);
-
-        if (es.running) {
-            igTextDisabled("Stop the engine to switch backends.");
-        } else {
-            if (gui_secondary_button("Use stub (demo traffic)", GUI_ICON_ROUTE)) {
-                pmx_backend *nb = pmx_backend_stub_create();
-                if (nb != NULL && pmx_engine_set_backend(app->engine, nb) == PMX_OK) {
-                    gui_app_status(app, "Switched to the stub backend.");
-                }
-            }
-            igSameLine(0, 8 * s);
-            if (gui_primary_button("Use platform backend", GUI_ICON_SHIELD)) {
-                pmx_backend *nb = pmx_backend_platform_create();
-                if (nb != NULL && pmx_engine_set_backend(app->engine, nb) == PMX_OK) {
-                    char m[96];
-                    snprintf(m, sizeof(m), "Switched to '%s'.", nb->name);
-                    gui_app_status(app, m);
-                } else {
-                    gui_app_status(app, "Platform backend unavailable.");
-                }
-            }
-        }
-        gui_vspace(8 * s);
-        gui_note(GUI_ICON_SHIELD,
-                 "The platform backend needs the WinDivert SDK at build time and "
-                 "Administrator at run time. It observes real per-app connections, "
-                 "classifies them against your rules, and genuinely BLOCKS the "
-                 "ones a Block rule matches. Proxy redirection is written but has "
-                 "never been observed on the wire, so a Proxy verdict fails closed "
-                 "instead of leaking out unproxied. See docs/SETUP-WINDIVERT.md.",
-                 t->warn);
-        gui_card_end();
+static void keys_card(gui_app *app, float w) {
+    static const char *const keys[][2] = {
+        {"Ctrl+S", "Save the profile"},    {"Ctrl+Z", "Undo"},
+        {"Ctrl+Y", "Redo"},                {"Ctrl+P", "Start or stop the engine"},
+        {"Ctrl+1 to 9", "Go to a section"}, {"Ctrl+Q", "Quit"},
+    };
+    const gui_theme *t = &app->theme;
+    const float s = guix_dpi_scale();
+    gui_card_begin("##keys", w, 0);
+    gui_card_title("Keyboard", 0);
+    for (size_t i = 0; i < PMX_ARRAY_LEN(keys); i++) {
+        float x, y, cw;
+        guix_cursor_screen(&x, &y);
+        guix_content_avail(&cw, NULL);
+        guix_draw_text_px(x, y + 2 * s, gui_theme_u32(t->accent), keys[i][0], 15, GUIX_MONO);
+        guix_draw_text_fit(x + 128 * s, y, gui_theme_u32(t->text), keys[i][1], 17,
+                           GUIX_BODY, cw - 128 * s);
+        igDummy(v2(1, 21 * s));
     }
-    gui_vspace(12 * s);
+    gui_card_end();
+}
 
-    /* Backend + about. */
-    if (gui_card_begin("##setabout", 0)) {
-        gui_section_header(GUI_ICON_CHAIN, "About ProxiMight", NULL);
-        gui_vspace(6 * s);
-        char ver[96];
-        snprintf(ver, sizeof(ver), "Version %s  •  backend: %s (%s)",
-                 PMX_VERSION_STRING, es.backend_name,
-                 es.backend_real ? "real redirection" : "simulated");
-        igPushStyleColor_Vec4(ImGuiCol_Text,
-                              v4(t->text_dim[0], t->text_dim[1], t->text_dim[2], 1));
-        igTextWrapped("%s", ver);
-        igPopStyleColor(1);
-        gui_vspace(8 * s);
-        gui_note(GUI_ICON_SHIELD,
-                 "Unaudited pre-alpha. A proxy is not a VPN and adds no "
-                 "encryption; your privacy is only as good as the proxies you "
-                 "configure. Don't rely on this to protect anything that matters "
-                 "yet.",
-                 t->warn);
-        gui_vspace(8 * s);
-        igTextUnformatted("Developer", NULL);
-        igSameLine(0, 10 * s);
-        gui_toggle("##imguidemo", &app->show_demo);
-        igSameLine(0, 8 * s);
-        igTextDisabled("show Dear ImGui demo window");
-        gui_card_end();
-    }
+static void about_card(gui_app *app, float w) {
+    const float s = guix_dpi_scale();
+    gui_card_begin("##about", w, 0);
+    gui_card_title("ProxiMight " PMX_VERSION_STRING, 0);
+    gui_paragraph("A proxy hides your address from the sites you visit. It does not encrypt "
+                  "traffic by itself, and whoever runs the proxy can see where you connect.");
+    gui_vspace(2 * s);
+    if (gui_secondary_button("Open log folder", GUI_ICON_TERMINAL)) open_data_folder(app, "logs");
+    gui_card_end();
+}
+
+void panel_settings(gui_app *app) {
+    const float s = guix_dpi_scale();
+    float w;
+    guix_content_avail(&w, NULL);
+    const bool stacked = w < 700 * s;
+    const float gap = 14 * s, cw = stacked ? 0 : (w - gap) * 0.5f;
+
+    gui_card_begin("##traffic", 0, 0);
+    gui_card_title("Traffic", 0);
+    gui_traffic_setup(app);
+    gui_card_end();
+    gui_vspace(2 * s);
+
+    igBeginGroup();
+    general_card(app, cw);
+    gui_vspace(2 * s);
+    profile_card(app, cw);
+    gui_vspace(2 * s);
+    keys_card(app, cw);
+    igEndGroup();
+    if (stacked) gui_vspace(2 * s);
+    else igSameLine(0, gap);
+    igBeginGroup();
+    simulation_card(app, cw);
+    gui_vspace(2 * s);
+    checker_card(app, cw);
+    gui_vspace(2 * s);
+    about_card(app, cw);
+    igEndGroup();
 }

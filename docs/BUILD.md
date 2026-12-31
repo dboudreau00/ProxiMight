@@ -1,149 +1,118 @@
 # Building ProxiMight
 
-## Requirements
+## You need
 
-- A **C / C++17 toolchain**.
-  - **Windows:** Visual Studio 2022 with the **"Desktop development with C++"**
-    workload (this brings MSVC `cl`, the Windows SDK, and the VS-bundled CMake +
-    Ninja). Nothing needs to be on `PATH` — the build script activates the VS
-    developer environment for you.
-  - **macOS:** Xcode command-line tools + CMake ≥ 3.24 (`brew install cmake ninja`).
-- **Internet on the first configure** — CMake fetches GLFW, cimgui (with its
-  bundled imgui submodule), and cJSON via FetchContent. After that they are
-  cached under `build/<preset>/_deps`.
+- Windows 10 or 11 x64 and **Visual Studio 2022 or later** with the workload
+  *Desktop development with C++*. That includes the compiler, the Windows SDK,
+  CMake and Ninja. Nothing has to be on `PATH`.
+- Git, and internet for the first configure. CMake downloads GLFW, Dear ImGui
+  (through cimgui) and cJSON, each pinned to a commit in
+  [`cmake/dependencies.cmake`](../cmake/dependencies.cmake).
 
-Verified building on Windows against **MSVC 19.44** and **Dear ImGui 1.92**
-(cimgui `master`).
+The WinDivert driver is not needed to build. The program looks for it when it
+runs: [SETUP-WINDIVERT.md](SETUP-WINDIVERT.md).
 
-## Windows — the easy way
+## Build, test, run
 
-```bash
+In PowerShell, from a short path such as `C:\src\ProxiMight`:
+
+```powershell
 tools/build.ps1
-```
-
-This finds Visual Studio via `vswhere`, enters its developer shell, configures
-the `windows-debug` preset with the VS-bundled CMake + Ninja, and builds. Then:
-
-```bash
+tools/test.ps1
 tools/run.ps1
 ```
 
-Options:
+Each takes `-Preset`. `build.ps1 -Clean` deletes the build output but keeps the
+downloaded sources, `-CleanAll` deletes both. `run.ps1` passes other arguments on
+to the program. If PowerShell refuses to run scripts, start them with
+`powershell -ExecutionPolicy Bypass -File tools/build.ps1`.
 
-```bash
-tools/build.ps1 -Preset windows-release   # optimized (also hides the console)
-tools/build.ps1 -Clean                     # wipe the build dir first
-```
+| Preset | What it is |
+|---|---|
+| `windows-debug` | Default. Debug build with a console window. |
+| `windows-werror` | The same with warnings as errors. CI builds this one. |
+| `windows-release` | Optimised, no console. Needs the Visual C++ runtime. |
+| `windows-package` | What is shipped: optimised, C runtime linked in, warnings as errors. |
+| `linux-core` | Engine and tests without the interface. |
+| `macos-debug`, `macos-release` | A sketch. Never compiled, expect errors. |
 
-## Windows — manual (from a *Developer PowerShell for VS 2022*)
+The program is `build/<preset>/bin/proximight.exe`.
 
-```bash
+In a *Developer PowerShell for VS* the presets work directly:
+
+```powershell
 cmake --preset windows-debug
 cmake --build --preset windows-debug
 ctest --preset windows-debug
 ```
 
-The binary lands at `build/windows-debug/bin/proximight.exe`.
-
-## macOS
-
-```bash
-cmake --preset macos-debug
-cmake --build --preset macos-debug
-ctest --preset macos-debug
-```
-
-## Handy runtime flags
-
-Open straight to a panel (useful when iterating on one screen, or for
-screenshot/regression checks):
+On Linux you need CMake 3.24 or later, Ninja and a C and C++ compiler. There is
+no interception on Linux; this build exists to keep the core portable.
 
 ```bash
-proximight.exe --panel=settings
+cmake --preset linux-core && cmake --build --preset linux-core && ctest --preset linux-core
 ```
 
-Valid names: `dashboard`, `proxies`, `rules`, `chains`, `connections`,
-`checker`, `lockdown`, `settings`.
+## Tests
 
-Start the engine immediately (handy for watching the pipeline run without
-clicking, e.g. for screenshots or a smoke test):
+The tests need no driver, no Administrator and no internet. Their connections stay on
+loopback; the only thing that can leave the PC is a DNS question for a name ending in
+`.invalid`, which exists nowhere. A test that cannot run on a machine, for example because it does not answer
+ICMP, shows as *Skipped*. Interception and the kill switch are checked in virtual
+machines: [`tests/live`](../tests/live/README.md).
 
-```bash
-proximight.exe --panel=connections --autostart
-```
+Before a pull request, build `windows-werror` and run its tests.
 
-Other flags: `--import-vpn=<path>` imports an `.ovpn`/`.conf` at startup,
-`--trace=<host>` kicks off a network-path scan, `--backend=platform`
-switches to the real WinDivert backend (needs Administrator), and
-`--dump-events=<path>` writes the connections log as CSV on exit — the
-scriptable twin of the Connections panel's **Export CSV** button:
+## CMake options
 
-```bash
-proximight.exe --autostart --dump-events=run.csv
-```
+| Option | Default | |
+|---|---|---|
+| `PMX_BUILD_GUI` | ON | Build the desktop program. OFF gives engine and tests. |
+| `PMX_STATIC_RUNTIME` | OFF | Link the C runtime in. |
+| `PMX_WERROR` | OFF | Warnings are errors. |
+| `PMX_HARDEN` | ON | Optimised MSVC builds: Control Flow Guard, CET, high-entropy ASLR, no timestamps. `/Qspectre` too when Visual Studio has the Spectre-mitigated libraries. |
+| `PMX_ENABLE_WFP` | ON | The Windows kill switch. |
 
-`--test-conn=<app>,<host>,<port>` pre-fills the Rules panel's connection
-tester and opens it, so the resolver's verdict for a given connection can be
-checked without clicking (synthetic mouse input does not reach GLFW):
+The version is written once, in `project()` in the top `CMakeLists.txt`. CMake
+puts it into `pmx_version.h`, the version block and the manifest, and
+`test_version` reads it back out of the finished program.
 
-```bash
-proximight.exe --test-conn=chrome.exe,10.0.0.5,443
-```
+## Command line
 
-## UI state
+| | |
+|---|---|
+| `--panel=<name>` | Open a page: `dashboard`, `proxies`, `rules`, `chains`, `vpn`, `connections`, `checker`, `lockdown`, `settings` |
+| `--autostart` | Start at once |
+| `--backend=platform` | Real traffic: needs the driver files and Administrator |
+| `--backend=simulation` | Simulation |
+| `--test-conn=<app>,<host>,<port>` | Fill in the rule tester |
+| `--dump-events=<file>` | Write the connection log as CSV on exit |
+| `--import-vpn=<file>` | Import an `.ovpn` or WireGuard `.conf` |
+| `--trace=<host>` | Start a network path scan |
+| `--add-app=<file>` | Open the new-rule dialog for a program or shortcut |
+| `--theme=dark`, `--theme=light` | Colors for this run |
+| `--size=<w>x<h>`, `--scale=<n>` | Window size in logical pixels, display scale |
+| `--shot=<file.bmp>` | Save a picture of the window after two seconds and quit |
+| `--log=<level>` | `trace`, `debug`, `info`, `warn`, `error`, `off` |
 
-Machine-local UI preferences (theme, last panel, window size/position,
-minimize-to-tray) live in `ui.json` next to the profile
-(`%APPDATA%\ProxiMight\` on Windows). It is plain JSON, holds nothing
-sensitive, and a damaged or hand-mangled file degrades to defaults rather than
-failing. Delete it to reset the window.
+## Files it writes
 
-## Keyboard shortcuts
+In `%APPDATA%\ProxiMight`:
 
-`Ctrl+S` saves the profile, `Ctrl+1`…`Ctrl+9` jump between sections,
-`Ctrl+P` starts/stops proxifying, `Ctrl+Q` quits (the profile is saved on
-exit either way).
+| | |
+|---|---|
+| `profile.pmxprofile` | Proxies, rules and settings, encrypted for your Windows account |
+| `profile.pmxprofile.unsaved` | Changes that were not saved when Windows shut down, encrypted too. The next start offers them. |
+| `ui.json` | Window, theme and the like, nothing sensitive |
+| `proximight.lock` | Hidden, only while the program runs: keeps a second copy from starting |
+| `logs\proximight.log`, `logs\proximight.log.old` | The log and the one before it |
 
-## What gets built
+## When it fails
 
-- `proximight_core` — static engine library.
-- `cimgui` — static lib of imgui core + the C bindings.
-- `proximight` — the app executable (links core + cimgui + glfw + OpenGL).
-- `test_socks`, `test_profile_json`, `test_rules`, `test_chain_failover` — CTest
-  unit tests (they always build and run; no network needed).
-
-## Enabling the real platform backends (later)
-
-The platform redirection/firewall backends compile to safe no-ops until you
-supply their SDKs and flip a build gate. For Windows + WinDivert, drop the SDK
-under `third_party/windivert/`, then in `src/core/CMakeLists.txt`:
-
-```cmake
-target_compile_definitions(proximight_core PRIVATE PMX_HAVE_WINDIVERT)
-target_link_libraries(proximight_core PRIVATE WinDivert)
-```
-
-Equivalent gates exist for WFP (`PMX_HAVE_WFP`), pf backend
-(`PMX_HAVE_PF_BACKEND`), and pf firewall (`PMX_HAVE_PF_FIREWALL`).
-
-## Data & log locations
-
-- **Windows:** `%APPDATA%\ProxiMight\` → `profile.pmxprofile`, `logs\proximight.log`
-- **macOS/Linux:** `~/.config/proximight/`
-
-## Troubleshooting
-
-- *"vswhere.exe is not recognized"* printed during activation is harmless — the
-  script still finds the toolchain (you'll see the resolved `cmake`/`ninja`/`cl`
-  paths right after).
-- *First configure fails to fetch deps* — you're offline; connect and retry.
-- *`ninja: error: Stat(...): Filename longer than 260 characters`* during the
-  `cimgui` populate step — your checkout is too deep, not broken. FetchContent
-  builds each dependency in a sub-project whose stamp paths add roughly 130
-  characters (`build/<preset>/_deps/cimgui-subbuild/cimgui-populate-prefix/src/
-  cimgui-populate-stamp/...`), and Windows' legacy `MAX_PATH` is 260. Clone
-  somewhere shorter — `C:\src\ProxiMight` always works — or enable long paths
-  (`git config --system core.longpaths true`, plus the `LongPathsEnabled` policy).
-  Nested OneDrive or `Downloads` folders are the usual culprits.
-- *No window appears* — check `logs\proximight.log`; the debug build also prints
-  to the console.
+- **`Filename longer than 260 characters`**: the folder is too deep. The
+  dependency download adds about 130 characters. Clone to `C:\src\ProxiMight`.
+- **The first configure cannot download**: it needs GitHub over HTTPS.
+- **`Visual Studio has no C++ tools`**: add the workload in the Visual Studio
+  Installer.
+- **No window**: read `%APPDATA%\ProxiMight\logs\proximight.log`. The program
+  needs OpenGL 3.

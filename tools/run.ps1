@@ -1,24 +1,21 @@
-#Requires -Version 5
+#Requires -Version 5.1
 <#
 .SYNOPSIS
-    Run a built ProxiMight binary.
-.PARAMETER Preset
-    Which preset's output to run. Default: windows-debug.
+    Run a built proximight.exe. Extra arguments are passed on.
+.EXAMPLE
+    tools/run.ps1 -Preset windows-release --panel=rules
 #>
-[CmdletBinding()]
+[CmdletBinding(PositionalBinding = $false)]
 param(
-    [string]$Preset = "windows-debug"
+    [string]$Preset = 'windows-debug',
+    [Parameter(ValueFromRemainingArguments)][string[]]$ProgramArgs
 )
 
-$ErrorActionPreference = "Stop"
-$repo = Split-Path -Parent $PSScriptRoot
-$exe  = Join-Path $repo "build\$Preset\bin\proximight.exe"
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'common.ps1')
 
+$exe = Join-Path (Get-PmxBuildDir $Preset) 'bin\proximight.exe'
 if (-not (Test-Path $exe)) {
-    Write-Host "Not built yet: $exe" -ForegroundColor Yellow
-    Write-Host "Build it first:  tools/build.ps1 -Preset $Preset"
-    exit 1
+    throw "$Preset is not built. Run: tools/build.ps1 -Preset $Preset"
 }
-
-Write-Host "==> Launching $exe" -ForegroundColor Cyan
-& $exe @args
+& $exe @ProgramArgs

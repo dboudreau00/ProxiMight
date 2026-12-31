@@ -23,8 +23,8 @@ pmx_status pmx_socks5_build_greeting(uint8_t *buf, size_t cap, size_t *out_len,
 pmx_status pmx_socks5_build_userpass(uint8_t *buf, size_t cap, size_t *out_len,
                                      const char *user, const char *pass);
 
-/* CONNECT request to host:port. Encodes host as IPv4/IPv6 literal when it is
- * one, else as a DOMAINNAME (proxy resolves it). */
+/* CONNECT request to host:port. Encodes host as an IPv4 or IPv6 address when it
+ * is one ([brackets] allowed), else as a DOMAINNAME (the proxy resolves it). */
 pmx_status pmx_socks5_build_connect(uint8_t *buf, size_t cap, size_t *out_len,
                                     const char *host, pmx_port port);
 
@@ -32,16 +32,18 @@ pmx_status pmx_socks5_build_connect(uint8_t *buf, size_t cap, size_t *out_len,
 pmx_status pmx_socks5_parse_method(const uint8_t *buf, size_t len,
                                    uint8_t *out_method);
 
-/* Parse a CONNECT reply header. Returns PMX_OK if REP==0x00 (granted), else a
- * mapped error. *out_reply carries the raw REP byte for diagnostics. */
+/* Parse a CONNECT reply header. Returns PMX_OK if REP==0x00 (granted), else what
+ * the proxy ran into (NET, CONN_REFUSED, TIMEOUT), PMX_ERR_PROXY_FORBIDS for "not
+ * allowed by the rules", or PMX_ERR_PROXY_REFUSED for all others.
+ * *out_reply carries the raw REP byte. */
 pmx_status pmx_socks5_parse_connect_reply(const uint8_t *buf, size_t len,
                                           uint8_t *out_reply);
 
 /* --- SOCKS4 / 4a -------------------------------------------------------- */
 
-/* CONNECT request. If socks4a, host is sent as a name (0.0.0.x sentinel +
- * trailing hostname); otherwise host must be an IPv4 literal. userid may be
- * NULL/empty. */
+/* CONNECT request. If socks4a, a host name is sent as such (0.0.0.x sentinel +
+ * trailing hostname); otherwise host must be an IPv4 literal. IPv6 is
+ * PMX_ERR_UNSUPPORTED in both. userid may be NULL/empty. */
 pmx_status pmx_socks4_build_connect(uint8_t *buf, size_t cap, size_t *out_len,
                                     const char *host, pmx_port port,
                                     bool socks4a, const char *userid);

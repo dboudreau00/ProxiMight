@@ -34,19 +34,21 @@ int main(void) {
     px.port = socks.port;
     px.use_auth = false;
 
-    CHECK(pmx_proxy_handshake(cli, &px, "127.0.0.1", echo.port, 5000) == PMX_OK);
+    pmx_deadline dl = pmx_deadline_in(5000, NULL);
+    pmx_stream *st = pmx_stream_from_socket(cli);
+    CHECK(pmx_proxy_handshake(&st, &px, "127.0.0.1", echo.port, &dl) == PMX_OK);
 
     const char *msg = "hello proximight";
     size_t n = strlen(msg);
-    CHECK(pmx_send_all(cli, msg, n) == PMX_OK);
+    CHECK(pmx_stream_write_all(st, msg, n, &dl) == PMX_OK);
 
     char rb[64];
     memset(rb, 0, sizeof(rb));
-    CHECK(pmx_recv_exact(cli, rb, n, 5000) == PMX_OK);
+    CHECK(pmx_stream_read_exact(st, rb, n, &dl) == PMX_OK);
     rb[n] = '\0';
     CHECK_STR_EQ(rb, msg);
 
-    pmx_socket_close(cli);
+    pmx_stream_close(st, false);
     pmx_thread_join(t_socks);
     pmx_thread_join(t_echo);
     ts_close(&echo);

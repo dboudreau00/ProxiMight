@@ -1,66 +1,73 @@
 # GUI design notes
 
-The front-end is Dear ImGui driven entirely from C (via cimgui), with a thin
-C++ shim (`gui_backend.cpp`) that owns the window and exposes stable-C drawing
-primitives. The goal is a tool that feels considered — not a debug panel.
+The front end is Dear ImGui, driven from C through cimgui. Two C++ files sit underneath:
+`gui_backend.cpp` owns the window, the render loop and everything the operating system
+does (tray, dialogs, elevation, shutdown), `gui_draw.cpp` owns fonts and drawing.
 
 ## Design language
 
-- **Chain-link as the motif.** The brand mark is two interlocked links drawn
-  with the draw list (`guix_draw_chain_mark`), reused at small sizes as the
-  `Chains` nav icon. It also seeds the icon vocabulary: single links, routes,
-  shackled locks.
-- **"Quiet steel" palette.** Layered graphite surfaces with a single
-  chain-steel-blue accent used sparingly for the active state, primary actions,
-  and the proxy verdict. Semantic green/amber/red for direct/failover/blocked.
-- **Two themes, both first-class.** `gui_theme_dark()` / `gui_theme_light()`
-  define the same named roles; `gui_theme_apply()` starts from imgui's built-in
-  base (so version-specific slots stay sane) then overrides the long-stable
-  color slots. Toggle in Settings.
-- **DPI-aware.** Everything scales by the monitor content scale; a native system
-  font (Segoe UI / SF / DejaVu) is loaded for crisp text, with a heavier weight
-  for headings.
+- **Interlocking links.** The brand mark is two overlapping links, mint behind and violet
+  in front (`guix_draw_chain_mark`). The same shape is the `Chains` icon.
+- **Ink surfaces, three colors with one meaning each.** Violet is Proxy and the accent,
+  mint is Direct and "works", coral is Block and "broken". Amber is a warning, and
+  simulation. A color never stands alone: there is always a word beside it.
+- **The flow map** on the dashboard shows what the rules decided. What became of a
+  connection (tunneled, failed, leaked) is a separate line, because the kill switch and
+  dead proxies have a say too.
+- **Two themes, same roles.** `gui_theme_dark()` and `gui_theme_light()` fill the same
+  struct. Text keeps at least 4.5:1 on every surface it is used on; `test_gui` checks it.
 
-## Structure
+## Rules for panels
 
-- A single full-viewport root window, no imgui title chrome — the OS title bar
-  is the only chrome.
-- **Left sidebar:** brand block, nav (Dashboard, Proxy servers, Rules, Chains,
-  Connections, Proxy checker, Lockdown, Settings), and a pinned bottom control
-  block (Start/Stop + engine & lockdown status pills).
-- **Content area:** a section title bar (with Save) and the active panel.
+- Cards, rows, grids, notes, segmented choices and list rows come from `gui_widgets.c`.
+  A panel that needs a new shape adds it there.
+- Long text goes through `guix_draw_text_fit` or `gui_cell`: shortened with an ellipsis,
+  whole in the tooltip.
+- Every panel works from 720 x 500 logical pixels up, at 100 to 200 percent, without
+  scrolling sideways. Below about 640 px of content, list and editor stack.
+- Say what is true now. The header and the Lockdown panel read the engine status, not the
+  settings, and real mode that cannot start is never replaced by simulation.
+- What is wrong with a proxy comes from `gui_proxy_fault` and `gui_check_text`, so that the
+  review, the checker, the header and the Lockdown page never disagree. A proxy that works
+  but cannot reach the test site, or does not allow it, is amber, not red.
+- The kill switch has three choices. `PMX_LOCKDOWN_FAIL_BACKUP` blocks the same as
+  *Only through proxies* and shows as that; a profile keeps it until the user picks another.
+- Copy a name with `gui_copy`, which never cuts a character in half. Chinese, Japanese and
+  Korean come from a system font that `gui_draw.cpp` adds when the first such character is
+  drawn.
 
-## Widgets (`gui_widgets.c`)
+## Editing
 
-Custom-drawn for full control of the aesthetic:
+- **Fields commit when they are left**, not per letter (`gui_text`, `gui_number`). A live
+  rule must never hold a half-typed pattern, and an empty one matches every app.
+  Moving the focus can make two fields hold text in one frame, so each has a slot of its own.
+- **Every change ends in `gui_commit(app, "Name of the edit")`**, which records it for undo.
+  Going back to the saved file is a change like any other. Undo refuses a step that would
+  remove a VPN tunnel whose client is still running.
+- **A test result belongs to the proxy as it was asked.** Editing the proxy drops it.
+- **Structure changes are queued** (`gui_act_queue`) and run after the last widget of the
+  frame, so no pointer into a profile array outlives the array.
+- **The file is written when the user saves, and at no other time.** Every way out asks
+  when there are unsaved changes. When Windows shuts down there is no time to ask: the
+  changes go to `profile.pmxprofile.unsaved` and the next start offers them.
+- **Once the program asks about unsaved changes, no other dialog may open.** Check
+  `exit_kind` before opening one that nobody clicked for.
 
-- **Buttons** (`primary`/`secondary`/`ghost`/`danger`) — icon + label, drawn via
-  an invisible button + `guix` fill/stroke so hover/active states and rounding
-  are exact.
-- **Toggle** — an iOS-style switch.
-- **Cards** — bordered, auto-height (`ImGuiChildFlags_AutoResizeY`) surfaces.
-- **Notes/banners** — tinted, left-accent-barred callouts (used for the honest
-  "simulated backend" and safety warnings).
-- **Stat tiles, status pills, badges, section headers, form inputs.**
+## Threads
 
-## Interaction highlights
+The interface runs on one thread. Starting and stopping the engine and the administrator
+prompt run on a worker (`gui_job_begin`). While one of them runs, the worker owns the
+engine: the window is drawn but disabled, the engine is not pumped, and panels use the
+status copied before. VPN clients get a worker of their own and leave everything usable.
 
-- **Drag-to-reorder rules** — the grip cell in the rules table is an imgui
-  drag-drop source/target carrying the row index; on drop the profile calls
-  `pmx_profile_move_rule`. Up/Down buttons in the editor are the accessible
-  fallback.
-- **Master-detail** editors for proxies, rules, and chains.
-- **Live everything** — with the stub backend's demo traffic on, the Dashboard
-  counters, Connections table, and Lockdown watcher all move in real time,
-  because the GUI pumps the engine once per frame.
+A copy that restarts as administrator only gets the options in `gui_restart_args`. None of
+them names a file: the command line comes from a process with fewer rights.
 
-## The `guix_*` shim boundary
+## Tests
 
-cimgui's ABI for by-value returns (e.g. `GetContentRegionAvail`) and some enums
-have drifted across imgui versions. To stay robust, all geometry getters and all
-`ImDrawList` drawing go through thin C wrappers implemented in the C++ shim
-(`guix_content_avail`, `guix_draw_rect`, `guix_draw_chain_mark`, …). The C UI
-code never touches raw imgui draw calls, so the custom artwork is insulated from
-version churn. (This is exactly what let the build survive imgui 1.92's
-`AddRect` parameter-order change and `PushFont` signature change — the fixes were
-confined to the shim.)
+`tests/gui` drives this code without a window or a graphics card: events in, checks on the
+profile out, plus a check of every panel at every size and scale for controls that are cut
+off or overlap. `hl_sees` reads the drawn text back, so wording can be checked too.
+`tests/no_platform_firewall.c` is linked into every test and keeps the real firewall away.
+`PMX_GUI_SHOTS=<folder>` makes it write a picture of each, and
+`PMX_GUI_ONLY=<part of the name>` limits which.

@@ -16,7 +16,10 @@
 PMX_BEGIN_DECLS
 
 /* Render `n` events as CSV: a header row, then one row per event in the given
- * order. Columns: time_utc,app,target_host,target_port,verdict,via,rule.
+ * order. Columns: time_utc,app,target_host,target_port,verdict,via,rule,
+ * protocol,target_ip,source,outcome,detail. New columns only ever go at the end.
+ * target_ip is empty when only the name is known, outcome when the backend did
+ * not report one, and source says "(simulated)" for rows that never were traffic.
  * time_utc is ISO 8601 UTC ("2026-08-30T14:03:22Z"). Fields are quoted and
  * escaped per RFC 4180 whenever they contain a comma, quote or newline, and a
  * field starting with '=', '+', '-', '@' or a tab is prefixed with an
@@ -28,7 +31,7 @@ pmx_status pmx_events_to_csv(const pmx_conn_event *evs, size_t n,
                              uint64_t now_mono_ms, int64_t now_wall_s,
                              char **out);
 
-/* Same, written to `path` (overwrites). */
+/* Same, written to `path` (UTF-8; replaced in one step). */
 pmx_status pmx_events_csv_save(const pmx_conn_event *evs, size_t n,
                                uint64_t now_mono_ms, int64_t now_wall_s,
                                const char *path);

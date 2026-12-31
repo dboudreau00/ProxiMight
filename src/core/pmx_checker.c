@@ -1,8 +1,8 @@
 #include "proximight/pmx_checker.h"
 #include "proximight/pmx_netpath.h"
 #include "proximight/pmx_net.h"
+#include "proximight/pmx_protect.h"
 #include "proximight/pmx_thread.h"
-#include "proximight/pmx_log.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -22,20 +22,61 @@ void pmx_check_opts_defaults(pmx_check_opts *opts) {
     opts->measure_ping = true;
 }
 
+/* One connection through the proxy, everything within `dl`. */
+static pmx_status open_through(const pmx_proxy *p, const char *host, pmx_port port,
+                               const pmx_deadline *dl, bool *reachable, pmx_stream **out) {
+    pmx_socket sock = PMX_INVALID_SOCKET;
+    pmx_status st = pmx_tcp_dial(p->host, p->port, dl, &sock);
+    *reachable = st == PMX_OK;
+    if (st != PMX_OK) {
+        return st;
+    }
+    pmx_stream *s = pmx_stream_from_socket(sock);
+    if (s == NULL) {
+        return PMX_ERR_NO_MEMORY;
+    }
+    st = pmx_proxy_handshake(&s, p, host, port, dl);
+    if (st != PMX_OK) {
+        pmx_stream_close(s, true);
+        return st;
+    }
+    *out = s;
+    return PMX_OK;
+}
+
+/* The answer comes from a third party through somebody else's proxy, and it ends
+ * up on screen: take the first line that is an IP address and nothing else. */
+static void find_ip(const char *resp, char *ip_out, size_t ip_cap) {
+    const char *at = strstr(resp, "\r\n\r\n");
+    if (at == NULL || strncmp(resp, "HTTP/1.", 7) != 0 || strncmp(resp + 8, " 200", 4) != 0) {
+        return;
+    }
+    for (at += 4; *at != '\0';) {
+        size_t n = strcspn(at, "\r\n");
+        char line[PMX_MAX_IP];
+        uint8_t ip[16];
+        if (n > 0 && n < sizeof(line)) {
+            memcpy(line, at, n);
+            line[n] = '\0';
+            if (pmx_ip_parse(line, ip) != 0) {
+                pmx_strlcpy(ip_out, line, ip_cap);
+                return;
+            }
+        }
+        at += n + (at[n] != '\0');
+    }
+}
+
 /* Optional: fetch our egress IP by tunneling an HTTP GET through the proxy. */
 static void measure_egress(const pmx_proxy *p, const pmx_check_opts *opts,
-                           char *ip_out, size_t ip_cap) {
-    ip_out[0] = '\0';
+                           const pmx_waker *cancel, char *ip_out, size_t ip_cap) {
     if (opts->egress_service[0] == '\0') {
         return;
     }
-    pmx_socket s = PMX_INVALID_SOCKET;
-    if (pmx_tcp_connect(p->host, p->port, opts->timeout_ms, &s) != PMX_OK) {
-        return;
-    }
-    if (pmx_proxy_handshake(s, p, opts->egress_service, 80, opts->timeout_ms) !=
-        PMX_OK) {
-        pmx_socket_close(s);
+    pmx_deadline dl = pmx_deadline_in(opts->timeout_ms, cancel);
+    pmx_stream *s = NULL;
+    bool reachable = false;
+    if (open_through(p, opts->egress_service, 80, &dl, &reachable, &s) != PMX_OK) {
         return;
     }
     char req[512];
@@ -44,36 +85,40 @@ static void measure_egress(const pmx_proxy *p, const pmx_check_opts *opts,
                      "User-Agent: ProxiMight/checker\r\nConnection: close\r\n\r\n",
                      opts->egress_path[0] ? opts->egress_path : "/",
                      opts->egress_service);
-    if (n > 0 && pmx_send_all(s, req, (size_t)n) == PMX_OK) {
+    if (n > 0 && (size_t)n < sizeof(req) &&
+        pmx_stream_write_all(s, req, (size_t)n, &dl) == PMX_OK) {
         char resp[2048];
-        size_t total = 0;
-        for (int i = 0; i < 8 && total < sizeof(resp) - 1; i++) {
-            size_t got = 0;
-            if (pmx_recv_some(s, resp + total, sizeof(resp) - 1 - total, &got,
-                              opts->timeout_ms) != PMX_OK) {
-                break;
-            }
+        size_t total = 0, got = 0;
+        while (total < sizeof(resp) - 1 && ip_out[0] == '\0' &&
+               pmx_stream_read_some(s, resp + total, sizeof(resp) - 1 - total, &got, &dl) ==
+                   PMX_OK) {
             total += got;
+            resp[total] = '\0';
+            /* Not before the line is complete, or 1.2.3.45 could read 1.2.3.4. */
+            if (resp[total - 1] == '\n') {
+                find_ip(resp, ip_out, ip_cap);
+            }
         }
         resp[total] = '\0';
-        const char *body = strstr(resp, "\r\n\r\n");
-        if (body != NULL) {
-            body += 4;
-            while (*body == ' ' || *body == '\r' || *body == '\n') body++;
-            size_t j = 0;
-            while (body[j] != '\0' && body[j] != '\r' && body[j] != '\n' &&
-                   body[j] != ' ' && j + 1 < ip_cap) {
-                ip_out[j] = body[j];
-                j++;
-            }
-            ip_out[j] = '\0';
+        if (ip_out[0] == '\0') {
+            find_ip(resp, ip_out, ip_cap);
         }
     }
-    pmx_socket_close(s);
+    pmx_stream_close(s, true);
+}
+
+bool pmx_check_usable(pmx_status status, bool reached_before) {
+    const bool answers = status == PMX_ERR_TARGET || status == PMX_ERR_PROXY_FORBIDS;
+    return status == PMX_OK || (answers && !reached_before);
 }
 
 pmx_status pmx_check_proxy(const pmx_proxy *p, const pmx_check_opts *opts,
                            pmx_check_result *out) {
+    return pmx_check_proxy_until(p, opts, NULL, out);
+}
+
+pmx_status pmx_check_proxy_until(const pmx_proxy *p, const pmx_check_opts *opts,
+                                 const pmx_waker *cancel, pmx_check_result *out) {
     if (p == NULL || opts == NULL || out == NULL) {
         return PMX_ERR_INVALID_ARG;
     }
@@ -91,43 +136,31 @@ pmx_status pmx_check_proxy(const pmx_proxy *p, const pmx_check_opts *opts,
     if (opts->measure_ping) {
         pmx_ping_result pr;
         int ping_timeout = opts->timeout_ms > 1500 ? 1500 : opts->timeout_ms;
-        if (pmx_ping(p->host, 0, ping_timeout, &pr) == PMX_OK && pr.reachable) {
+        if (pmx_ping_until(p->host, 0, ping_timeout, cancel, &pr) == PMX_OK && pr.reachable) {
             out->ping_ms = pr.rtt_ms;
         }
     }
 
     uint64_t start = pmx_now_ms();
+    pmx_deadline dl = pmx_deadline_in(opts->timeout_ms, cancel);
+    pmx_stream *s = NULL;
+    pmx_status st = open_through(p, opts->probe_host, opts->probe_port, &dl, &out->reachable, &s);
+    pmx_stream_close(s, true); /* nothing was asked of the probe target */
 
-    pmx_socket s = PMX_INVALID_SOCKET;
-    pmx_status st = pmx_tcp_connect(p->host, p->port, opts->timeout_ms, &s);
-    if (st != PMX_OK) {
-        out->reachable = false;
-        out->status = st;
-        snprintf(out->message, sizeof(out->message), "unreachable: %s",
-                 pmx_status_str(st));
-        out->checked_at_ms = pmx_now_ms();
-        pmx_net_shutdown();
-        return st;
-    }
-    out->reachable = true;
-
-    st = pmx_proxy_handshake(s, p, opts->probe_host, opts->probe_port,
-                             opts->timeout_ms);
-    pmx_socket_close(s);
-
-    out->latency_ms = (int)(pmx_now_ms() - start);
-    out->handshake_ok = (st == PMX_OK);
     out->status = st;
-
+    out->handshake_ok = (st == PMX_OK);
+    if (out->reachable) {
+        out->latency_ms = (int)(pmx_now_ms() - start);
+    }
     if (st == PMX_OK) {
-        snprintf(out->message, sizeof(out->message), "OK via %s — %d ms",
+        snprintf(out->message, sizeof(out->message), "OK via %s, %d ms",
                  pmx_proxy_type_str(p->type), out->latency_ms);
         if (opts->measure_egress_ip) {
-            measure_egress(p, opts, out->egress_ip, sizeof(out->egress_ip));
+            measure_egress(p, opts, cancel, out->egress_ip, sizeof(out->egress_ip));
         }
     } else {
-        snprintf(out->message, sizeof(out->message), "reachable, but %s",
-                 pmx_status_str(st));
+        snprintf(out->message, sizeof(out->message), "%s %s",
+                 out->reachable ? "reachable, but" : "unreachable:", pmx_status_str(st));
     }
     out->checked_at_ms = pmx_now_ms();
     pmx_net_shutdown();
@@ -136,59 +169,72 @@ pmx_status pmx_check_proxy(const pmx_proxy *p, const pmx_check_opts *opts,
 
 /* ------------------------------------------------------------ async checker */
 
+/* Carries its own result, so a finished check can never be lost to a failed
+ * allocation: whoever submitted it would wait for the answer forever. */
 typedef struct check_job {
     pmx_proxy proxy;
     int hop_index;
+    pmx_check_result result;
     struct check_job *next;
 } check_job;
 
-typedef struct result_node {
-    pmx_check_result result;
-    struct result_node *next;
-} result_node;
+typedef struct job_list {
+    check_job *head, *tail;
+} job_list;
 
 struct pmx_checker {
     pmx_check_opts opts;
     pmx_mutex *mutex;
     pmx_cond *cond;
+    pmx_waker *cancel; /* ends the check in progress */
     pmx_thread *worker;
     bool running;
 
-    check_job *job_head, *job_tail;
-    result_node *res_head, *res_tail;
+    job_list queued, finished;
     size_t pending;
 };
 
-static check_job *dequeue_job(pmx_checker *chk) {
-    check_job *j = chk->job_head;
+static void job_push(job_list *l, check_job *j) {
+    j->next = NULL;
+    if (l->tail != NULL) {
+        l->tail->next = j;
+    } else {
+        l->head = j;
+    }
+    l->tail = j;
+}
+
+static check_job *job_pop(job_list *l) {
+    check_job *j = l->head;
     if (j != NULL) {
-        chk->job_head = j->next;
-        if (chk->job_head == NULL) {
-            chk->job_tail = NULL;
-        }
+        l->head = j->next;
+        l->tail = l->head != NULL ? l->tail : NULL;
     }
     return j;
 }
 
-static void push_result(pmx_checker *chk, const pmx_check_result *r) {
-    result_node *n = (result_node *)calloc(1, sizeof(*n));
-    if (n == NULL) {
-        return;
+/* Jobs hold credentials. */
+static void job_free(check_job *j) {
+    pmx_protect_wipe(j, sizeof(*j));
+    free(j);
+}
+
+static void checker_free(pmx_checker *chk) {
+    check_job *j;
+    while ((j = job_pop(&chk->queued)) != NULL || (j = job_pop(&chk->finished)) != NULL) {
+        job_free(j);
     }
-    n->result = *r;
-    if (chk->res_tail != NULL) {
-        chk->res_tail->next = n;
-    } else {
-        chk->res_head = n;
-    }
-    chk->res_tail = n;
+    pmx_mutex_destroy(chk->mutex);
+    pmx_cond_destroy(chk->cond);
+    pmx_waker_destroy(chk->cancel);
+    free(chk);
 }
 
 static void checker_worker(void *arg) {
     pmx_checker *chk = (pmx_checker *)arg;
     for (;;) {
         pmx_mutex_lock(chk->mutex);
-        while (chk->running && chk->job_head == NULL) {
+        while (chk->running && chk->queued.head == NULL) {
             pmx_cond_wait(chk->cond, chk->mutex);
         }
         /* Shutting down: ABANDON whatever is still queued rather than draining
@@ -202,25 +248,23 @@ static void checker_worker(void *arg) {
             pmx_mutex_unlock(chk->mutex);
             break;
         }
-        check_job *job = dequeue_job(chk);
+        check_job *job = job_pop(&chk->queued);
         pmx_check_opts opts = chk->opts;
         pmx_mutex_unlock(chk->mutex);
 
         if (job == NULL) {
             continue;
         }
-        pmx_check_result r;
-        pmx_check_proxy(&job->proxy, &opts, &r);
-        r.hop_index = job->hop_index;
-        r.proxy_id = job->proxy.id;
+        pmx_check_proxy_until(&job->proxy, &opts, chk->cancel, &job->result);
+        job->result.hop_index = job->hop_index;
+        pmx_protect_wipe(&job->proxy, sizeof(job->proxy));
 
         pmx_mutex_lock(chk->mutex);
-        push_result(chk, &r);
+        job_push(&chk->finished, job);
         if (chk->pending > 0) {
             chk->pending--;
         }
         pmx_mutex_unlock(chk->mutex);
-        free(job);
     }
 }
 
@@ -236,17 +280,11 @@ pmx_checker *pmx_checker_create(const pmx_check_opts *opts) {
     }
     chk->mutex = pmx_mutex_create();
     chk->cond = pmx_cond_create();
-    if (chk->mutex == NULL || chk->cond == NULL) {
-        pmx_mutex_destroy(chk->mutex);
-        pmx_cond_destroy(chk->cond);
-        free(chk);
-        return NULL;
-    }
+    chk->cancel = pmx_waker_create();
     chk->running = true;
-    if (pmx_thread_start(checker_worker, chk, &chk->worker) != PMX_OK) {
-        pmx_mutex_destroy(chk->mutex);
-        pmx_cond_destroy(chk->cond);
-        free(chk);
+    if (chk->mutex == NULL || chk->cond == NULL || chk->cancel == NULL ||
+        pmx_thread_start(checker_worker, chk, &chk->worker) != PMX_OK) {
+        checker_free(chk);
         return NULL;
     }
     return chk;
@@ -260,23 +298,9 @@ void pmx_checker_destroy(pmx_checker *chk) {
     chk->running = false;
     pmx_cond_broadcast(chk->cond);
     pmx_mutex_unlock(chk->mutex);
+    pmx_waker_wake(chk->cancel);
     pmx_thread_join(chk->worker);
-
-    check_job *j = chk->job_head;
-    while (j != NULL) {
-        check_job *nx = j->next;
-        free(j);
-        j = nx;
-    }
-    result_node *r = chk->res_head;
-    while (r != NULL) {
-        result_node *nx = r->next;
-        free(r);
-        r = nx;
-    }
-    pmx_mutex_destroy(chk->mutex);
-    pmx_cond_destroy(chk->cond);
-    free(chk);
+    checker_free(chk);
 }
 
 void pmx_checker_set_opts(pmx_checker *chk, const pmx_check_opts *opts) {
@@ -296,12 +320,7 @@ static pmx_status enqueue_job(pmx_checker *chk, const pmx_proxy *p, int hop) {
     job->proxy = *p;
     job->hop_index = hop;
     pmx_mutex_lock(chk->mutex);
-    if (chk->job_tail != NULL) {
-        chk->job_tail->next = job;
-    } else {
-        chk->job_head = job;
-    }
-    chk->job_tail = job;
+    job_push(&chk->queued, job);
     chk->pending++;
     pmx_cond_signal(chk->cond);
     pmx_mutex_unlock(chk->mutex);
@@ -340,19 +359,13 @@ bool pmx_checker_poll(pmx_checker *chk, pmx_check_result *out) {
         return false;
     }
     pmx_mutex_lock(chk->mutex);
-    result_node *n = chk->res_head;
-    if (n != NULL) {
-        chk->res_head = n->next;
-        if (chk->res_head == NULL) {
-            chk->res_tail = NULL;
-        }
-    }
+    check_job *j = job_pop(&chk->finished);
     pmx_mutex_unlock(chk->mutex);
-    if (n == NULL) {
+    if (j == NULL) {
         return false;
     }
-    *out = n->result;
-    free(n);
+    *out = j->result;
+    job_free(j);
     return true;
 }
 

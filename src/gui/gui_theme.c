@@ -4,65 +4,58 @@
 
 #include <string.h>
 
-static void setc(float dst[4], float r, float g, float b, float a) {
-    dst[0] = r;
-    dst[1] = g;
-    dst[2] = b;
-    dst[3] = a;
+static void rgb(float dst[4], unsigned hex, float alpha) {
+    dst[0] = (float)(hex >> 16) / 255.0f;
+    dst[1] = (float)((hex >> 8) & 255) / 255.0f;
+    dst[2] = (float)(hex & 255) / 255.0f;
+    dst[3] = alpha;
 }
 
-/* The dark palette follows the "ink + cyan" reference design produced in
- * Magic Patterns for this app: near-black blue charcoal (#070a10) under a
- * subtle vertical gradient from #0d1320, translucent white "glass" cards,
- * and a #22d3ee cyan accent whose text sits DARK on the filled accent
- * (a cyan that bright cannot carry white text). */
+/* The same three colors identify verdicts in the diagram, tables and rules. */
 void gui_theme_dark(gui_theme *t) {
-    if (t == NULL) {
-        return;
-    }
+    if (t == NULL) return;
     t->dark = true;
-    setc(t->bg,        0.027f, 0.039f, 0.063f, 1.0f); /* #070a10 */
-    setc(t->bg_mid,    0.039f, 0.055f, 0.090f, 1.0f); /* #0a0e17 */
-    setc(t->bg_top,    0.051f, 0.075f, 0.125f, 1.0f); /* #0d1320 */
-    setc(t->surface,   0.039f, 0.055f, 0.086f, 1.0f); /* #0a0e16, opaque */
-    setc(t->glass,     1.000f, 1.000f, 1.000f, 0.030f);
-    setc(t->surface2,  1.000f, 1.000f, 1.000f, 0.055f);
-    setc(t->border,    1.000f, 1.000f, 1.000f, 0.10f);
-    setc(t->text,      0.886f, 0.910f, 0.941f, 1.0f); /* #e2e8f0 slate-200 */
-    setc(t->text_dim,  0.580f, 0.639f, 0.722f, 1.0f); /* #94a3b8 slate-400 */
-    setc(t->text_faint,0.392f, 0.455f, 0.545f, 1.0f); /* #64748b slate-500 */
-    setc(t->text_mute, 0.278f, 0.333f, 0.412f, 1.0f); /* #475569 slate-600 */
-    setc(t->accent,    0.133f, 0.827f, 0.933f, 1.0f); /* #22d3ee */
-    setc(t->accent_dim,0.055f, 0.455f, 0.565f, 1.0f); /* #0e7490 */
-    setc(t->accent_text,0.027f,0.039f, 0.063f, 1.0f); /* ink on cyan */
-    setc(t->ok,        0.204f, 0.827f, 0.600f, 1.0f); /* #34d399 */
-    setc(t->warn,      0.984f, 0.749f, 0.141f, 1.0f); /* #fbbf24 */
-    setc(t->danger,    0.973f, 0.443f, 0.443f, 1.0f); /* #f87171 */
+    rgb(t->bg,          0x101116, 1.0f);
+    rgb(t->bg_mid,      0x111218, 1.0f);
+    rgb(t->bg_top,      0x12131a, 1.0f);
+    rgb(t->surface,     0x181920, 1.0f);
+    rgb(t->glass,       0x1a1b24, 1.0f);
+    rgb(t->surface2,    0xf0eeff, 0.06f);
+    rgb(t->border,      0xc4c6ea, 0.13f);
+    rgb(t->text,        0xf4f4fc, 1.0f);
+    rgb(t->text_dim,    0xc0c1d2, 1.0f);
+    rgb(t->text_faint,  0x999bb1, 1.0f);
+    rgb(t->text_mute,   0x9496aa, 1.0f);
+    rgb(t->accent,      0xae9bff, 1.0f);
+    rgb(t->accent_dim,  0x8470dc, 1.0f);
+    rgb(t->accent_text, 0x19132e, 1.0f);
+    rgb(t->ok,          0x51dabb, 1.0f);
+    rgb(t->warn,        0xfbc16b, 1.0f);
+    rgb(t->danger,      0xff808c, 1.0f);
+    t->tint = 0.18f;
 }
 
 void gui_theme_light(gui_theme *t) {
-    if (t == NULL) {
-        return;
-    }
+    if (t == NULL) return;
     t->dark = false;
-    setc(t->bg,        0.957f, 0.969f, 0.976f, 1.0f);
-    setc(t->bg_mid,    0.937f, 0.957f, 0.969f, 1.0f);
-    setc(t->bg_top,    0.918f, 0.945f, 0.961f, 1.0f);
-    setc(t->surface,   1.000f, 1.000f, 1.000f, 1.0f);
-    setc(t->glass,     1.000f, 1.000f, 1.000f, 1.0f); /* light cards stay solid */
-    setc(t->surface2,  0.059f, 0.098f, 0.157f, 0.06f);
-    setc(t->border,    0.059f, 0.098f, 0.157f, 0.16f);
-    setc(t->text,      0.106f, 0.141f, 0.188f, 1.0f);
-    setc(t->text_dim,  0.333f, 0.376f, 0.431f, 1.0f);
-    setc(t->text_faint,0.541f, 0.580f, 0.635f, 1.0f);
-    setc(t->text_mute, 0.627f, 0.663f, 0.710f, 1.0f);
-    /* Same cyan family, pulled down for contrast on white; white text works. */
-    setc(t->accent,    0.031f, 0.569f, 0.698f, 1.0f); /* #0891b2 */
-    setc(t->accent_dim,0.055f, 0.455f, 0.565f, 1.0f); /* #0e7490 */
-    setc(t->accent_text,1.0f,  1.0f,   1.0f,   1.0f);
-    setc(t->ok,        0.020f, 0.588f, 0.412f, 1.0f);
-    setc(t->warn,      0.706f, 0.467f, 0.024f, 1.0f);
-    setc(t->danger,    0.863f, 0.208f, 0.271f, 1.0f);
+    rgb(t->bg,          0xf3f4fa, 1.0f);
+    rgb(t->bg_mid,      0xf4f5fb, 1.0f);
+    rgb(t->bg_top,      0xf5f6fa, 1.0f);
+    rgb(t->surface,     0xffffff, 1.0f);
+    rgb(t->glass,       0xffffff, 1.0f);
+    rgb(t->surface2,    0x343353, 0.055f);
+    rgb(t->border,      0x333056, 0.15f);
+    rgb(t->text,        0x1c1c32, 1.0f);
+    rgb(t->text_dim,    0x48495f, 1.0f);
+    rgb(t->text_faint,  0x5e6179, 1.0f);
+    rgb(t->text_mute,   0x61637a, 1.0f);
+    rgb(t->accent,      0x6046cc, 1.0f);
+    rgb(t->accent_dim,  0x5136b5, 1.0f);
+    rgb(t->accent_text, 0xffffff, 1.0f);
+    rgb(t->ok,          0x007058, 1.0f);
+    rgb(t->warn,        0x965604, 1.0f);
+    rgb(t->danger,      0xbb2b45, 1.0f);
+    t->tint = 0.10f;
 }
 
 unsigned gui_theme_u32(const float c[4]) {
@@ -134,13 +127,18 @@ void gui_theme_apply(const gui_theme *t) {
     /* Sticky table headers scroll rows underneath themselves, so the header
      * background must be (near-)opaque — a translucent surface2 would let the
      * rows ghost through. */
-    c[ImGuiCol_TableHeaderBg]        = t->dark ? v4(0.075f, 0.102f, 0.157f, 0.97f)
-                                               : v4(0.912f, 0.929f, 0.949f, 0.97f);
+    c[ImGuiCol_Tab]                  = V(t->surface2);
+    c[ImGuiCol_TabHovered]           = Va(t->accent, 0.15f);
+    c[ImGuiCol_TabSelected]          = Va(t->accent, 0.22f);
+    c[ImGuiCol_TabSelectedOverline]  = V(t->accent);
+    c[ImGuiCol_TableHeaderBg]        = t->dark ? v4(0.13f, 0.135f, 0.18f, 1)
+                                               : v4(0.95f, 0.95f, 0.98f, 1);
     c[ImGuiCol_TableBorderStrong]    = V(t->border);
-    c[ImGuiCol_TableBorderLight]     = Va(t->border, 0.5f);
+    c[ImGuiCol_TableBorderLight]     = Va(t->border, t->border[3] * 0.65f);
     c[ImGuiCol_TableRowBg]           = v4(0, 0, 0, 0);
-    c[ImGuiCol_TableRowBgAlt]        = Va(t->text, t->dark ? 0.03f : 0.03f);
+    c[ImGuiCol_TableRowBgAlt]        = Va(t->text, 0.016f);
     c[ImGuiCol_TextSelectedBg]       = Va(t->accent, 0.35f);
+    c[ImGuiCol_ModalWindowDimBg]     = v4(0.02f, 0.02f, 0.06f, t->dark ? 0.65f : 0.35f);
     c[ImGuiCol_NavCursor]            = V(t->accent);
     c[ImGuiCol_DragDropTarget]       = V(t->accent);
 
@@ -156,11 +154,11 @@ void gui_theme_apply(const gui_theme *t) {
 
     st->WindowPadding     = v2(16 * s, 16 * s);
     st->FramePadding      = v2(11 * s, 7 * s);
-    st->ItemSpacing       = v2(10 * s, 9 * s);
+    st->ItemSpacing       = v2(10 * s, 7 * s);
     st->ItemInnerSpacing  = v2(8 * s, 6 * s);
-    st->CellPadding       = v2(9 * s, 7 * s);
+    st->CellPadding       = v2(8 * s, 6 * s);
     st->IndentSpacing     = 18 * s;
-    st->ScrollbarSize     = 13 * s;
+    st->ScrollbarSize     = 10 * s;
     st->GrabMinSize       = 11 * s;
 
     st->WindowBorderSize  = 1.0f;

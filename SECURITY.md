@@ -2,75 +2,42 @@
 
 ## Supported versions
 
-ProxiMight is **pre-alpha and unaudited**. Only the latest tag receives fixes,
-and there is no stability guarantee. Do not deploy it where a leak would matter.
+Only the latest release gets fixes. Versions before 3.0.0 never intercepted
+anything on a real system, although they said so. Do not use them.
 
-| Version | Supported |
-|---|---|
-| `0.1.0-alpha` | ✅ latest |
-| anything older | ❌ |
+## What counts
 
-## What "a vulnerability" means here
+ProxiMight promises that a connection goes where your rules say or not at all.
+The worst bugs are the ones where it claims a protection it does not give:
 
-ProxiMight routes connections to proxies you choose. Its whole value is that a
-connection either goes where you asked or does not go at all. So the bugs that
-matter most are the ones where it **claims a protection it is not providing**:
+- Traffic that goes direct although a rule said *Proxy* or *Block*.
+- The kill switch showing "blocking" while something gets out.
+- Credentials in a log, an error message or an unencrypted file.
+- An imported VPN file, a proxy's answer or a DNS answer that changes where
+  traffic goes or corrupts memory.
+- A way for another user of the PC to run code through ProxiMight's
+  Administrator rights.
 
-- Traffic escaping a `Block` or `Proxy` rule and going out direct.
-- The kill switch reporting armed/blocking while nothing is enforced.
-- Anything that reveals your real IP when a rule said otherwise.
-- Proxy credentials reaching a log, an error string, or the disk in cleartext.
-- A hostile `.ovpn`/`.conf` influencing where traffic goes (config injection).
-- Memory-safety bugs in code that parses untrusted input (VPN configs, proxy
-  responses, profile files).
-
-A crash is a bug. A **silent** leak is a vulnerability.
+Limits that are already known are in
+[docs/PRIVACY-SECURITY.md](docs/PRIVACY-SECURITY.md).
 
 ## Reporting
 
-Use **GitHub's private vulnerability reporting** (Security → Report a
-vulnerability) on this repository. Please do not open a public issue for a leak
-path until it is fixed.
+Use **Security, Report a vulnerability** on the GitHub page of this repository.
+Please do not open a public issue for a leak before it is fixed. If that button is
+missing, open an issue that only asks for a private channel.
 
-> If that tab is not there, private reporting has not been switched on yet
-> (Settings → Security → Private vulnerability reporting) — say so in an issue
-> **without** the details and it will be enabled. Do not post a leak path
-> publicly just because the private channel is missing.
+Helpful, most useful first:
 
-Useful report contents, roughly in order of value:
+1. The rule, setting or file that triggers it.
+2. What happened, and what the program showed.
+3. The version, the Windows version, the driver file version, and whether the kill
+   switch was on.
 
-1. A concrete trigger — the config, rule, or sequence that reproduces it.
-2. What you observed versus what the UI/logs claimed.
-3. Build (`Debug`/`Release`), Windows version, and whether the WinDivert backend
-   was active and elevated.
+This is a personal project. There is no bounty and no promised response time.
 
-There is no bounty and no SLA. This is a personal project; expect best-effort.
+## Third-party parts
 
-## Known and documented weaknesses
-
-These are already public and do **not** need reporting — see
-[`docs/PRIVACY-SECURITY.md`](docs/PRIVACY-SECURITY.md) for the full list with
-rationale:
-
-- Traffic redirection is unverified on the wire (`caps.real == false`).
-- Lockdown uses a stub firewall; it logs intended blocks rather than enforcing.
-- Host-**name** rules cannot match on the WinDivert backend (numeric addresses
-  only). The app warns about this.
-- OpenVPN's management socket is started without a password.
-- macOS support is scaffolding.
-
-## Handling of secrets
-
-- The profile is **sealed at rest** (DPAPI on Windows). Platforms without a
-  provider write plaintext and log a loud warning.
-- VPN key material is **never** copied into ProxiMight's data model — only the
-  fact that a key is present, plus the path to the original file. A test
-  byte-scans the parsed struct to prove it.
-- Credentials are never written to the log. If you find a path where they are,
-  that is a vulnerability worth reporting.
-
-## Third-party components
-
-ProxiMight does **not** bundle WinDivert (LGPLv3/GPLv3, kernel driver) or any
-VPN client. You supply and verify those yourself — deliberately, so the trust
-chain stays yours. See [`docs/SETUP-WINDIVERT.md`](docs/SETUP-WINDIVERT.md).
+WinDivert and VPN clients are not included. `get-windivert.ps1` downloads the
+official WinDivert release and checks it against fixed hashes. Report problems in
+WinDivert to [its project](https://github.com/basil00/WinDivert).

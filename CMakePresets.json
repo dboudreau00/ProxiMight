@@ -13,54 +13,81 @@
       }
     },
     {
-      "name": "windows-debug",
-      "displayName": "Windows • Debug (MSVC/Ninja)",
+      "name": "windows",
+      "hidden": true,
       "inherits": "base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" },
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "windows-debug",
+      "displayName": "Windows: Debug",
+      "inherits": "windows",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "windows-werror",
+      "displayName": "Windows: Debug, warnings are errors",
+      "inherits": "windows-debug",
+      "cacheVariables": { "PMX_WERROR": "ON" }
     },
     {
       "name": "windows-release",
-      "displayName": "Windows • Release (MSVC/Ninja)",
-      "inherits": "base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" },
-      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+      "displayName": "Windows: Release",
+      "inherits": "windows",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
     },
     {
       "name": "windows-package",
-      "displayName": "Windows • Release package (static CRT, no WinDivert)",
+      "displayName": "Windows: the shipped build (static C runtime)",
+      "inherits": "windows-release",
+      "cacheVariables": { "PMX_STATIC_RUNTIME": "ON", "PMX_WERROR": "ON" }
+    },
+    {
+      "name": "linux-core",
+      "displayName": "Linux: engine and tests only",
       "inherits": "base",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "PMX_STATIC_RUNTIME": "ON",
-        "PMX_WINDIVERT_DIR": "C:/nonexistent-windivert-do-not-bundle-a-driver"
+        "CMAKE_BUILD_TYPE": "Debug",
+        "PMX_BUILD_GUI": "OFF"
       },
-      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
     },
     {
       "name": "macos-debug",
-      "displayName": "macOS • Debug",
+      "displayName": "macOS: Debug",
       "inherits": "base",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" },
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
     },
     {
       "name": "macos-release",
-      "displayName": "macOS • Release",
-      "inherits": "base",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" },
-      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
+      "displayName": "macOS: Release",
+      "inherits": "macos-debug",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
     }
   ],
   "buildPresets": [
     { "name": "windows-debug",   "configurePreset": "windows-debug" },
+    { "name": "windows-werror",  "configurePreset": "windows-werror" },
     { "name": "windows-release", "configurePreset": "windows-release" },
     { "name": "windows-package", "configurePreset": "windows-package" },
+    { "name": "linux-core",      "configurePreset": "linux-core" },
     { "name": "macos-debug",     "configurePreset": "macos-debug" },
     { "name": "macos-release",   "configurePreset": "macos-release" }
   ],
   "testPresets": [
-    { "name": "windows-debug", "configurePreset": "windows-debug", "output": { "outputOnFailure": true } },
-    { "name": "macos-debug",   "configurePreset": "macos-debug",   "output": { "outputOnFailure": true } }
+    {
+      "name": "base",
+      "hidden": true,
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    },
+    { "name": "windows-debug",   "configurePreset": "windows-debug",   "inherits": "base" },
+    { "name": "windows-werror",  "configurePreset": "windows-werror",  "inherits": "base" },
+    { "name": "windows-release", "configurePreset": "windows-release", "inherits": "base" },
+    { "name": "windows-package", "configurePreset": "windows-package", "inherits": "base" },
+    { "name": "linux-core",      "configurePreset": "linux-core",      "inherits": "base" },
+    { "name": "macos-debug",     "configurePreset": "macos-debug",     "inherits": "base" },
+    { "name": "macos-release",   "configurePreset": "macos-release",   "inherits": "base" }
   ]
 }

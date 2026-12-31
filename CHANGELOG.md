@@ -1,8 +1,106 @@
 # Changelog
 
-All notable changes to ProxiMight. Format loosely follows
-[Keep a Changelog](https://keepachangelog.com/); versions follow
-[SemVer](https://semver.org/), with `0.x` meaning the API can still move.
+Format after [Keep a Changelog](https://keepachangelog.com/), versions after
+[SemVer](https://semver.org/).
+
+## [3.0.0] - 2026-12-30
+
+**Correction.** Earlier versions, up to 2.1.0, said that `Block` rules stop real
+connections. They did not. The program opened the driver without a flag that the
+driver requires, so opening it failed on every PC. Nothing was monitored, blocked
+or redirected. The kill switch had never been tried on a real system either. If
+you relied on one of those versions, treat that traffic as unprotected.
+
+3.0.0 is the first version that was run against real traffic, in an isolated lab.
+Programs were proxied, sent direct and blocked as their rules say, and the kill switch
+let nothing out but what it allows, judged by the packets on the wire. The
+[results and their limits](docs/PRIVACY-SECURITY.md#what-was-tested) are written down.
+
+### Added
+
+- Real traffic without a special build. The program loads WinDivert 2.2.2 at run
+  time when its two files are beside `proximight.exe`, and refuses any other
+  version of them.
+- `get-windivert.ps1`, in the download, fetches those files from the official
+  release and checks them.
+- Redirection of TCP over IPv4 and IPv6 through a proxy or a chain.
+- HTTPS proxies. The certificate of the proxy is checked.
+- Rules on host names match real traffic, for programs that use the DNS of
+  Windows. When several names lead to one address, the strictest rule counts.
+- Rules on the full path of a program, and drafts from programs dropped on the
+  window.
+- A result for every connection: went out direct, blocked, went through the
+  proxy, failed, or leaked because you chose *Direct when a proxy fails*.
+- A warning when an earlier rule leaves a later one nothing to match.
+- Undo and redo for profile edits.
+- Continuous integration on Windows and for the core on Linux, a packaging
+  script, version information in the program, and Control Flow Guard, CET and
+  high-entropy ASLR.
+
+### Changed
+
+- New interface.
+- The kill switch blocks for as long as the engine runs, not only after the proxy
+  has failed, and says "blocking" only while Windows confirms its filters. With
+  *Block from the first moment* off it begins with the first proxy check.
+- The kill switch and redirection work together.
+- The kill switch has three choices: *Only through proxies*, *Direct when a proxy fails*
+  and *Off*. The backup mode of 2.1 blocks the same as the first and is shown as that.
+- A change of the kill switch mode applies at once, without a restart.
+- *Block DNS lookups by other programs* works. In 2.1 it was on by default and did
+  nothing. A profile from 2.1 keeps it on, so with *Only through proxies*
+  other programs can no longer look up any name. New profiles have it off. The review
+  before the first real start points it out, and the switch is on the Lockdown page.
+- A pattern for addresses such as `10.*` no longer matches host names, and a pattern
+  for names no longer matches addresses.
+- A rule whose ports cannot be read applies to every port when it blocks or proxies,
+  and to none when it is direct. Before, it applied to whatever could be made of it.
+- A profile with something this version cannot hold, such as a chain of more than
+  eight proxies, is not opened and not changed. Before, the rest was cut off.
+- Opening a profile no longer rewrites the file. One in plain text is encrypted the
+  next time you save.
+- The log file stays under 5 MB, with one older file beside it.
+- UDP that a rule sends to a proxy is refused. With *Direct when a proxy fails* it
+  goes out direct and is marked as leaked.
+- The program reads and writes paths as UTF-8 and supports long paths.
+
+### Fixed
+
+- The driver could not be opened (see above).
+- The kill switch also refused the connections that a rule sends to a proxy, let
+  answers to a connection from outside get out, and left the PC open after a change of
+  the proxies. It now checks every packet that leaves.
+- The relay took 64 connections and dropped the rest, and a slow reader could stall
+  others. It now takes 2048.
+- Libraries are loaded from the Windows folder only. One that somebody puts beside
+  `proximight.exe` under the name of one of Windows' is not run.
+- Long user names and passwords for HTTP proxies were cut off.
+- Stopping the relay hung forever on Linux and macOS.
+- Any program on the PC could read the state of an OpenVPN tunnel or stop it. The
+  control port now has a random password for each start, and ProxiMight checks who
+  is behind the port. Tested against a stand-in, not yet a real OpenVPN.
+- An `.ovpn` file could change how that control port works. Such files are not
+  started any more, nor are files that include another one or that OpenVPN could not
+  read. The message names the line.
+- An `.ovpn` file with a quoted tag such as `"<ca>"` could open a hole in the kill
+  switch for an address hidden in a certificate. Configs are now read exactly as
+  OpenVPN reads them.
+- Relative file names in an `.ovpn` file were looked up in the folder ProxiMight
+  happened to run in, not beside the file.
+- VPN clients did not start when a path had letters outside the system's code
+  page, and a very long path was cut off instead of refused.
+- A WireGuard tunnel that could not be removed was shown as down.
+
+### Removed
+
+- The WinDivert SDK as a build dependency, and with it `PMX_WINDIVERT_DIR` and
+  the `third_party` folder.
+
+### Known limits
+
+- No outside party has audited it.
+- The macOS files are a sketch that has never been compiled.
+- The rest is in [docs/PRIVACY-SECURITY.md](docs/PRIVACY-SECURITY.md).
 
 ## [2.1.0] — 2026-09-01
 
@@ -126,8 +224,7 @@ working redirect cannot both be on until it is resolved, probably with an
 ## [2.0.2] — 2026-08-31
 
 A packaging release. The engine is unchanged; the shipped binary now matches
-what the release notes have always claimed it was. Full notes:
-[`docs/release-notes-v2.0.2.md`](docs/release-notes-v2.0.2.md).
+what the release notes have always claimed it was.
 
 ### Fixed — the release binary was not what it said it was
 

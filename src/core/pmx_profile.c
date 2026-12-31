@@ -2,14 +2,11 @@
 #include "proximight/pmx_log.h"
 #include "proximight/pmx_protect.h"
 #include "pmx_json.h"
+#include "pmx_fs.h"
 
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
-
-#if defined(_WIN32)
-#include <windows.h> /* MoveFileExA — atomic replace, see write_file_atomic */
-#endif
 
 /* Grow a dynamic array by doubling. Used only in functions that return a
  * pointer (so a failed realloc can bail with NULL). */
@@ -24,6 +21,32 @@
             *(capptr) = nc;                                                     \
         }                                                                       \
     } while (0)
+
+/* Proxies carry passwords, so their array never goes through realloc: that would
+ * leave the old block in the heap with the credentials still in it. */
+static bool grow_proxies(pmx_profile *pf, size_t want) {
+    if (want <= pf->proxy_cap) {
+        return true;
+    }
+    size_t nc = pf->proxy_cap ? pf->proxy_cap : 8u;
+    while (nc < want) {
+        nc *= 2u;
+    }
+    pmx_proxy *np = (pmx_proxy *)calloc(nc, sizeof(*np));
+    if (np == NULL) {
+        return false;
+    }
+    if (pf->proxy_count > 0) {
+        memcpy(np, pf->proxies, pf->proxy_count * sizeof(*np));
+    }
+    if (pf->proxies != NULL) {
+        pmx_protect_wipe(pf->proxies, pf->proxy_cap * sizeof(*np));
+        free(pf->proxies);
+    }
+    pf->proxies = np;
+    pf->proxy_cap = nc;
+    return true;
+}
 
 /* ---------------------------------------------------------------- lifecycle */
 
@@ -49,6 +72,9 @@ void pmx_profile_clear(pmx_profile *pf) {
     if (pf == NULL) {
         return;
     }
+    if (pf->proxies != NULL) {
+        pmx_protect_wipe(pf->proxies, pf->proxy_cap * sizeof(*pf->proxies));
+    }
     pf->proxy_count = 0;
     pf->rule_count = 0;
     pf->chain_count = 0;
@@ -58,6 +84,9 @@ void pmx_profile_clear(pmx_profile *pf) {
 void pmx_profile_free(pmx_profile *pf) {
     if (pf == NULL) {
         return;
+    }
+    if (pf->proxies != NULL) {
+        pmx_protect_wipe(pf->proxies, pf->proxy_cap * sizeof(*pf->proxies));
     }
     free(pf->proxies);
     free(pf->rules);
@@ -108,11 +137,20 @@ pmx_status pmx_profile_copy(pmx_profile *dst, const pmx_profile *src) {
         dst->count_field = src->count_field;                                    \
     } while (0)
 
-    PMX_RESERVE_ARRAY(proxies, proxy_count, proxy_cap, pmx_proxy);
     PMX_RESERVE_ARRAY(rules, rule_count, rule_cap, pmx_rule);
     PMX_RESERVE_ARRAY(chains, chain_count, chain_cap, pmx_chain);
     PMX_RESERVE_ARRAY(vpns, vpn_count, vpn_cap, pmx_vpn);
+    if (!grow_proxies(dst, src->proxy_count)) {
+        return PMX_ERR_NO_MEMORY;
+    }
 
+    /* The arrays are reused, so a shorter copy would leave the old tail, with
+     * its passwords, sitting past the end. */
+    if (dst->proxy_count > src->proxy_count) {
+        pmx_protect_wipe(&dst->proxies[src->proxy_count],
+                         (dst->proxy_count - src->proxy_count) *
+                             sizeof(*dst->proxies));
+    }
     PMX_ASSIGN_ARRAY(proxies, proxy_count, pmx_proxy);
     PMX_ASSIGN_ARRAY(rules, rule_count, pmx_rule);
     PMX_ASSIGN_ARRAY(chains, chain_count, pmx_chain);
@@ -129,6 +167,111 @@ pmx_status pmx_profile_copy(pmx_profile *dst, const pmx_profile *src) {
     return PMX_OK;
 }
 
+/* ------------------------------------------------------------------ equality */
+
+/* Field by field on purpose. memcmp would also see struct padding and whatever
+ * a text field held before its last edit, and report changes nobody made.
+ * test_history flips every byte of every struct against this. */
+#define SAME(f) (a->f == b->f)
+#define SAME_STR(f) (strcmp(a->f, b->f) == 0)
+
+static bool proxy_equal(const pmx_proxy *a, const pmx_proxy *b) {
+    return SAME(id) && SAME_STR(label) && SAME(type) && SAME_STR(host) &&
+           SAME(port) && SAME(use_auth) && SAME_STR(username) &&
+           SAME_STR(password) && SAME(enabled);
+}
+
+static bool rule_equal(const pmx_rule *a, const pmx_rule *b) {
+    return SAME(id) && SAME_STR(name) && SAME(enabled) &&
+           SAME_STR(app_pattern) && SAME_STR(host_pattern) &&
+           SAME_STR(port_spec) && SAME(action) && SAME(target_kind) &&
+           SAME(target_id);
+}
+
+static bool chain_equal(const pmx_chain *a, const pmx_chain *b) {
+    if (!(SAME(id) && SAME_STR(label) && SAME(mode) && SAME(hop_count) &&
+          SAME(enabled))) {
+        return false;
+    }
+    for (size_t i = 0; i < a->hop_count && i < PMX_MAX_CHAIN_HOPS; i++) {
+        if (!SAME(hops[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool vpn_equal(const pmx_vpn *a, const pmx_vpn *b) {
+    if (!(SAME(id) && SAME_STR(label) && SAME(kind) && SAME(enabled) &&
+          SAME_STR(config_path) && SAME(endpoint_count) &&
+          SAME(endpoints_truncated) && SAME_STR(dns) && SAME(mtu) &&
+          SAME_STR(address) && SAME_STR(allowed_ips) &&
+          SAME_STR(peer_public_key) && SAME(persistent_keepalive) &&
+          SAME_STR(cipher) && SAME_STR(auth_digest) && SAME_STR(dev) &&
+          SAME(has_private_key) && SAME(has_preshared_key) &&
+          SAME(has_inline_secrets) && SAME(requires_user_pass) &&
+          SAME(full_tunnel))) {
+        return false;
+    }
+    for (size_t i = 0; i < a->endpoint_count && i < PMX_MAX_VPN_ENDPOINTS; i++) {
+        if (!(SAME_STR(endpoints[i].host) && SAME(endpoints[i].port) &&
+              SAME(endpoints[i].udp))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool lockdown_equal(const pmx_lockdown_policy *a,
+                           const pmx_lockdown_policy *b) {
+    return SAME(mode) && SAME(block_until_verified) && SAME(block_dns_leak) &&
+           SAME(block_ipv6) && SAME(health_interval_ms) &&
+           SAME(failures_before_trip) && SAME(successes_before_restore);
+}
+
+static bool settings_equal(const pmx_profile_settings *a,
+                           const pmx_profile_settings *b) {
+    return SAME(dns_through_proxy) && SAME(demo_traffic) &&
+           SAME(demo_interval_ms) && SAME(autostart) &&
+           SAME_STR(check.probe_host) && SAME(check.probe_port) &&
+           SAME(check.timeout_ms) && SAME(check.measure_egress_ip) &&
+           SAME_STR(check.egress_service) && SAME_STR(check.egress_path) &&
+           SAME(check.measure_ping) && SAME_STR(wireguard_path) &&
+           SAME_STR(openvpn_path);
+}
+
+bool pmx_profile_equal(const pmx_profile *a, const pmx_profile *b) {
+    if (a == b) {
+        return true;
+    }
+    if (a == NULL || b == NULL) {
+        return false;
+    }
+    if (!(SAME_STR(label) && SAME(proxy_count) && SAME(rule_count) &&
+          SAME(chain_count) && SAME(vpn_count) &&
+          rule_equal(&a->default_rule, &b->default_rule) &&
+          lockdown_equal(&a->lockdown, &b->lockdown) &&
+          settings_equal(&a->settings, &b->settings))) {
+        return false;
+    }
+#define SAME_ARRAY(field, count_field, eq)                                      \
+    do {                                                                        \
+        for (size_t i = 0; i < a->count_field; i++) {                           \
+            if (!eq(&a->field[i], &b->field[i])) {                              \
+                return false;                                                   \
+            }                                                                   \
+        }                                                                       \
+    } while (0)
+    SAME_ARRAY(proxies, proxy_count, proxy_equal);
+    SAME_ARRAY(rules, rule_count, rule_equal);
+    SAME_ARRAY(chains, chain_count, chain_equal);
+    SAME_ARRAY(vpns, vpn_count, vpn_equal);
+#undef SAME_ARRAY
+    return true;
+}
+#undef SAME
+#undef SAME_STR
+
 pmx_id pmx_profile_next_id(pmx_profile *pf) {
     if (pf == NULL) {
         return PMX_ID_NONE;
@@ -142,7 +285,9 @@ pmx_id pmx_profile_next_id(pmx_profile *pf) {
 /* ------------------------------------------------------------------ proxies */
 
 static pmx_proxy *append_proxy(pmx_profile *pf) {
-    PMX_GROW(&pf->proxies, &pf->proxy_cap, pf->proxy_count, pmx_proxy);
+    if (!grow_proxies(pf, pf->proxy_count + 1)) {
+        return NULL;
+    }
     pmx_proxy *p = &pf->proxies[pf->proxy_count++];
     memset(p, 0, sizeof(*p));
     return p;
@@ -195,6 +340,7 @@ pmx_status pmx_profile_remove_proxy(pmx_profile *pf, pmx_id id) {
         pf->proxies[i] = pf->proxies[i + 1];
     }
     pf->proxy_count--;
+    pmx_protect_wipe(&pf->proxies[pf->proxy_count], sizeof(*pf->proxies));
 
     /* Fix up chains that referenced it — and the right fix depends on what the
      * chain's hops MEAN.
@@ -593,49 +739,63 @@ void pmx_profile_seed_defaults(pmx_profile *pf) {
     pmx_profile_init(pf);
     pmx_strlcpy(pf->label, "Default profile", sizeof(pf->label));
 
-    pmx_proxy *tor = pmx_profile_add_proxy(pf);
-    if (tor != NULL) {
-        pmx_strlcpy(tor->label, "Local Tor (SOCKS5)", sizeof(tor->label));
-        tor->type = PMX_PROXY_SOCKS5;
-        pmx_strlcpy(tor->host, "127.0.0.1", sizeof(tor->host));
-        tor->port = 9050;
-        tor->enabled = true;
+    /* Two examples that show the fields and cannot be mistaken for a service:
+     * the .example domain is reserved and never resolves (RFC 2606). Both are
+     * off, so nothing is sent to them until they have been edited. */
+    pmx_proxy *socks = pmx_profile_add_proxy(pf);
+    if (socks != NULL) {
+        pmx_strlcpy(socks->label, "Example SOCKS5 proxy", sizeof(socks->label));
+        socks->type = PMX_PROXY_SOCKS5;
+        pmx_strlcpy(socks->host, "socks5.example", sizeof(socks->host));
+        socks->port = 1080;
+        socks->enabled = false;
     }
+    pmx_id socks_id = (socks != NULL) ? socks->id : PMX_ID_NONE;
     pmx_proxy *http = pmx_profile_add_proxy(pf);
     if (http != NULL) {
         pmx_strlcpy(http->label, "Example HTTP proxy", sizeof(http->label));
         http->type = PMX_PROXY_HTTP;
-        pmx_strlcpy(http->host, "127.0.0.1", sizeof(http->host));
+        pmx_strlcpy(http->host, "http.example", sizeof(http->host));
         http->port = 8080;
         http->enabled = false;
     }
 
-    /* Keep local/LAN traffic direct. */
+    /* Keep local and LAN traffic direct, whatever is added below it. */
     pmx_rule *local = pmx_profile_add_rule(pf);
     if (local != NULL) {
         pmx_strlcpy(local->name, "Local & LAN direct", sizeof(local->name));
-        /* Numeric patterns only, deliberately. A real redirection backend sees
-         * the connect after the app resolved the name, so dst_host is an IP
-         * literal — "localhost" and "*.local" would never match and would just
-         * be decoration. 127.* already covers loopback. */
+        /* Numeric patterns only, deliberately. A flow has a name only when its
+         * lookup was seen, but it always has an address. 172.16.0.0/12 has to be
+         * spelled out: "172.1?.*" would let public addresses out too. */
         pmx_strlcpy(local->host_pattern,
-                    "127.*;10.*;192.168.*;172.16.*;169.254.*",
+                    "127.*;10.*;192.168.*;169.254.*;"
+                    "172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;"
+                    "172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;"
+                    "172.28.*;172.29.*;172.30.*;172.31.*;"
+                    "::1;fe80:*;fc??:*;fd??:*",
                     sizeof(local->host_pattern));
         local->action = PMX_ACTION_DIRECT;
         local->target_kind = PMX_TARGET_NONE;
     }
 
-    /* Route common browsers through the Tor SOCKS proxy. */
+    /* What a typical rule looks like. Off as well: with the proxy still an
+     * example it could only refuse every browser connection. */
     pmx_rule *browsers = pmx_profile_add_rule(pf);
     if (browsers != NULL) {
-        pmx_strlcpy(browsers->name, "Browsers via Tor", sizeof(browsers->name));
-        pmx_strlcpy(browsers->app_pattern,
-                    "chrome.exe;firefox.exe;msedge.exe;Google Chrome;firefox",
+        pmx_strlcpy(browsers->name, "Browsers via proxy", sizeof(browsers->name));
+        pmx_strlcpy(browsers->app_pattern, "chrome.exe;firefox.exe;msedge.exe",
                     sizeof(browsers->app_pattern));
         browsers->action = PMX_ACTION_PROXY;
         browsers->target_kind = PMX_TARGET_PROXY;
-        browsers->target_id = (tor != NULL) ? tor->id : PMX_ID_NONE;
+        browsers->target_id = socks_id;
+        browsers->enabled = false;
     }
+
+    /* No kill switch yet. It lets out nothing but the way to the proxies, and
+     * there is no proxy: arming it on first start would only cut the network.
+     * A rule that sends traffic to a proxy still refuses it when the proxy
+     * cannot be used, with the kill switch off as well. */
+    pf->lockdown.mode = PMX_LOCKDOWN_OFF;
 
     /* The catch-all default: everything else goes direct. */
     pmx_strlcpy(pf->default_rule.name, "Default", sizeof(pf->default_rule.name));
@@ -672,20 +832,6 @@ static int clamp_int(int v, int lo, int hi) {
         return hi;
     }
     return v;
-}
-
-static void rule_from_json(const cJSON *o, pmx_rule *r) {
-    pmx_rule_init(r);
-    r->id = (pmx_id)pmx_json_int(o, "id", 0);
-    pmx_json_str_into(o, "name", r->name, sizeof(r->name), "Rule");
-    r->enabled = pmx_json_bool(o, "enabled", true);
-    pmx_json_str_into(o, "app", r->app_pattern, sizeof(r->app_pattern), "");
-    pmx_json_str_into(o, "host", r->host_pattern, sizeof(r->host_pattern), "");
-    pmx_json_str_into(o, "ports", r->port_spec, sizeof(r->port_spec), "");
-    r->action = (pmx_action)pmx_json_int(o, "action", PMX_ACTION_DIRECT);
-    r->target_kind =
-        (pmx_target_kind)pmx_json_int(o, "target_kind", PMX_TARGET_NONE);
-    r->target_id = (pmx_id)pmx_json_int(o, "target_id", 0);
 }
 
 pmx_status pmx_profile_to_json(const pmx_profile *pf, char **out) {
@@ -797,6 +943,7 @@ pmx_status pmx_profile_to_json(const pmx_profile *pf, char **out) {
         cJSON_AddBoolToObject(o, "has_inline_secrets", v->has_inline_secrets);
         cJSON_AddBoolToObject(o, "requires_user_pass", v->requires_user_pass);
         cJSON_AddBoolToObject(o, "full_tunnel", v->full_tunnel);
+        cJSON_AddBoolToObject(o, "endpoints_truncated", v->endpoints_truncated);
         cJSON *eps = cJSON_AddArrayToObject(o, "endpoints");
         for (size_t j = 0; j < v->endpoint_count; j++) {
             cJSON *e = cJSON_CreateObject();
@@ -827,194 +974,441 @@ pmx_status pmx_profile_to_json(const pmx_profile *pf, char **out) {
     return PMX_OK;
 }
 
+/* ---- reading a file nobody vouches for ------------------------------------
+ *
+ * Two kinds of surprise, two answers. Something this version cannot represent
+ * (a text that does not fit, a field of the wrong type, a list that is not one)
+ * refuses the whole file: guessing would change what a rule applies to, and the
+ * file stays as it is on disk. A value that is merely wrong (an unknown enum, a
+ * bad id or port, a reference to nothing) is replaced by whatever lets the least
+ * traffic out, and logged. */
+typedef struct loader {
+    const char *bad_field; /* the first one that refuses the file */
+    unsigned repairs;
+} loader;
+
+#define PMX_MAX_OBJECTS 4096          /* per list */
+#define PMX_MAX_FILE_ID (1ull << 52)  /* exact in a JSON number, room to count on */
+
+static void refuse(loader *ld, const char *field) {
+    if (ld->bad_field == NULL) {
+        ld->bad_field = field;
+    }
+}
+
+static void repaired(loader *ld, const char *what) {
+    ld->repairs++;
+    PMX_LOGW("Profile: %s.", what);
+}
+
+/* The value of `key`, or NULL when it is absent or null. */
+static const cJSON *field(const cJSON *o, const char *key) {
+    const cJSON *it = cJSON_GetObjectItemCaseSensitive(o, key);
+    return cJSON_IsNull(it) ? NULL : it;
+}
+
+static void read_text(loader *ld, const cJSON *o, const char *key, char *dst,
+                      size_t size) {
+    const cJSON *it = field(o, key);
+    dst[0] = '\0';
+    if (it == NULL) {
+        return;
+    }
+    if (!cJSON_IsString(it) || it->valuestring == NULL ||
+        strlen(it->valuestring) >= size) {
+        refuse(ld, key);
+        return;
+    }
+    pmx_strlcpy(dst, it->valuestring, size);
+}
+
+/* A name for the user to read may be shortened, but not inside a character. */
+static void read_label(loader *ld, const cJSON *o, const char *key, char *dst,
+                       size_t size, const char *def) {
+    const cJSON *it = field(o, key);
+    if (it != NULL && !cJSON_IsString(it)) {
+        refuse(ld, key);
+        it = NULL;
+    }
+    const char *text = (it != NULL && it->valuestring != NULL) ? it->valuestring : def;
+    size_t n = strlen(text);
+    if (n >= size) {
+        n = size - 1;
+        while (n > 0 && ((unsigned char)text[n] & 0xC0u) == 0x80u) {
+            n--;
+        }
+    }
+    memcpy(dst, text, n);
+    dst[n] = '\0';
+}
+
+static bool read_flag(loader *ld, const cJSON *o, const char *key, bool def) {
+    const cJSON *it = field(o, key);
+    if (it != NULL && !cJSON_IsBool(it)) {
+        refuse(ld, key);
+    }
+    return cJSON_IsBool(it) ? cJSON_IsTrue(it) != 0 : def;
+}
+
+/* -1 when absent, not a whole number, or not below `count`. */
+static int read_enum(const cJSON *o, const char *key, int count) {
+    const cJSON *it = field(o, key);
+    if (!cJSON_IsNumber(it) || !(it->valuedouble >= 0 && it->valuedouble < count) ||
+        it->valuedouble != (double)it->valueint) {
+        return -1;
+    }
+    return it->valueint;
+}
+
+static pmx_id id_value(const cJSON *it) {
+    if (!cJSON_IsNumber(it) || !(it->valuedouble >= 1) ||
+        it->valuedouble > (double)PMX_MAX_FILE_ID) {
+        return PMX_ID_NONE;
+    }
+    pmx_id id = (pmx_id)it->valuedouble;
+    return (double)id == it->valuedouble ? id : PMX_ID_NONE;
+}
+
+/* False when the file has a port that is none; *out is then 0. */
+static bool read_port(const cJSON *o, const char *key, pmx_port def, pmx_port *out) {
+    if (field(o, key) == NULL) {
+        *out = def;
+        return true;
+    }
+    int v = read_enum(o, key, 65536);
+    *out = (pmx_port)(v < 0 ? 0 : v);
+    return v >= 0;
+}
+
+/* The list under `key`; NULL when absent, and refused when it is not a list of
+ * objects of a sane length. */
+static const cJSON *read_list(loader *ld, const cJSON *o, const char *key) {
+    const cJSON *arr = field(o, key);
+    if (arr == NULL) {
+        return NULL;
+    }
+    const cJSON *it = NULL;
+    size_t n = 0;
+    bool ok = cJSON_IsArray(arr);
+    if (ok) {
+        cJSON_ArrayForEach(it, arr) {
+            ok = ok && cJSON_IsObject(it) && ++n <= PMX_MAX_OBJECTS;
+        }
+    }
+    if (!ok) {
+        refuse(ld, key);
+        return NULL;
+    }
+    return arr;
+}
+
+static void rule_from_json(loader *ld, const cJSON *o, pmx_rule *r) {
+    pmx_rule_init(r);
+    r->id = id_value(field(o, "id"));
+    read_label(ld, o, "name", r->name, sizeof(r->name), "Rule");
+    r->enabled = read_flag(ld, o, "enabled", true);
+    read_text(ld, o, "app", r->app_pattern, sizeof(r->app_pattern));
+    read_text(ld, o, "host", r->host_pattern, sizeof(r->host_pattern));
+    read_text(ld, o, "ports", r->port_spec, sizeof(r->port_spec));
+    int action = read_enum(o, "action", PMX_ACTION__COUNT);
+    if (action < 0) {
+        repaired(ld, "a rule had no action this version knows; it now blocks");
+        action = PMX_ACTION_BLOCK;
+    }
+    r->action = (pmx_action)action;
+    int kind = read_enum(o, "target_kind", PMX_TARGET_CHAIN + 1);
+    if (kind < 0) {
+        if (r->action == PMX_ACTION_PROXY) {
+            repaired(ld, "a rule had no kind of target; its traffic is refused "
+                         "until you choose one");
+        }
+        kind = PMX_TARGET_NONE;
+    }
+    r->target_kind = (pmx_target_kind)kind;
+    r->target_id = id_value(field(o, "target_id"));
+}
+
+static void proxy_from_json(loader *ld, const cJSON *o, pmx_proxy *p) {
+    pmx_proxy_init(p);
+    p->id = id_value(field(o, "id"));
+    read_label(ld, o, "label", p->label, sizeof(p->label), "Proxy");
+    read_text(ld, o, "host", p->host, sizeof(p->host));
+    p->use_auth = read_flag(ld, o, "use_auth", false);
+    read_text(ld, o, "username", p->username, sizeof(p->username));
+    read_text(ld, o, "password", p->password, sizeof(p->password));
+    p->enabled = read_flag(ld, o, "enabled", true);
+    pmx_proxy_type type = PMX_PROXY_SOCKS5;
+    if (!pmx_proxy_type_from_str(pmx_json_str(o, "type", ""), &type) ||
+        !read_port(o, "port", 1080, &p->port)) {
+        repaired(ld, "a proxy had an unknown type or a bad port; it is now off");
+        p->enabled = false;
+    }
+    p->type = type;
+}
+
+static void chain_from_json(loader *ld, const cJSON *o, pmx_chain *c) {
+    pmx_chain_init(c);
+    c->id = id_value(field(o, "id"));
+    read_label(ld, o, "label", c->label, sizeof(c->label), "Chain");
+    c->enabled = read_flag(ld, o, "enabled", true);
+    int mode = read_enum(o, "mode", PMX_CHAIN_MODE__COUNT);
+    if (mode < 0) {
+        repaired(ld, "a chain had no mode this version knows; it is now off");
+        c->enabled = false;
+        mode = PMX_CHAIN_SEQUENTIAL;
+    }
+    c->mode = (pmx_chain_mode)mode;
+    const cJSON *hops = field(o, "hops");
+    if (hops != NULL && !cJSON_IsArray(hops)) {
+        refuse(ld, "hops");
+        return;
+    }
+    const cJSON *h = NULL;
+    cJSON_ArrayForEach(h, hops) {
+        if (c->hop_count == PMX_MAX_CHAIN_HOPS) {
+            refuse(ld, "hops"); /* the rest would be lost with the next save */
+            break;
+        }
+        /* Not a proxy id: keep the place, so that the chain reads as broken
+         * instead of as a shorter one. */
+        c->hops[c->hop_count++] = id_value(h);
+    }
+}
+
+static void vpn_from_json(loader *ld, const cJSON *o, pmx_vpn *v) {
+    pmx_vpn_init(v);
+    v->id = id_value(field(o, "id"));
+    read_label(ld, o, "label", v->label, sizeof(v->label), "VPN");
+    v->enabled = read_flag(ld, o, "enabled", true);
+    int kind = read_enum(o, "kind", PMX_VPN_KIND__COUNT);
+    if (kind < 0) {
+        repaired(ld, "a VPN had no kind this version knows; it is now off");
+        v->enabled = false;
+        kind = PMX_VPN_WIREGUARD;
+    }
+    v->kind = (pmx_vpn_kind)kind;
+    read_text(ld, o, "config_path", v->config_path, sizeof(v->config_path));
+    read_text(ld, o, "dns", v->dns, sizeof(v->dns));
+    v->mtu = clamp_int(pmx_json_int(o, "mtu", 0), 0, 65535);
+    read_text(ld, o, "address", v->address, sizeof(v->address));
+    read_text(ld, o, "allowed_ips", v->allowed_ips, sizeof(v->allowed_ips));
+    read_text(ld, o, "peer_public_key", v->peer_public_key,
+              sizeof(v->peer_public_key));
+    v->persistent_keepalive = clamp_int(pmx_json_int(o, "keepalive", 0), 0, 65535);
+    read_text(ld, o, "cipher", v->cipher, sizeof(v->cipher));
+    read_text(ld, o, "auth", v->auth_digest, sizeof(v->auth_digest));
+    read_text(ld, o, "dev", v->dev, sizeof(v->dev));
+    v->has_private_key = read_flag(ld, o, "has_private_key", false);
+    v->has_preshared_key = read_flag(ld, o, "has_preshared_key", false);
+    v->has_inline_secrets = read_flag(ld, o, "has_inline_secrets", false);
+    v->requires_user_pass = read_flag(ld, o, "requires_user_pass", false);
+    v->full_tunnel = read_flag(ld, o, "full_tunnel", false);
+    v->endpoints_truncated = read_flag(ld, o, "endpoints_truncated", false);
+    const cJSON *eps = read_list(ld, o, "endpoints");
+    const cJSON *e = NULL;
+    cJSON_ArrayForEach(e, eps) {
+        if (v->endpoint_count >= PMX_MAX_VPN_ENDPOINTS) {
+            v->endpoints_truncated = true;
+            break;
+        }
+        pmx_vpn_endpoint *ep = &v->endpoints[v->endpoint_count++];
+        memset(ep, 0, sizeof(*ep));
+        read_text(ld, e, "host", ep->host, sizeof(ep->host));
+        ep->udp = read_flag(ld, e, "udp", true);
+        if (!read_port(e, "port", 0, &ep->port)) {
+            repaired(ld, "a VPN had a bad port; it is now off");
+            v->enabled = false;
+        }
+    }
+}
+
+/* Every object gets an id of its own, and every reference points at something
+ * or at nothing. An id that is missing from the file must not stay in a rule: a
+ * proxy added later could be given that number, and take the rule's traffic. For
+ * the same reason references are settled before any new number is given out. */
+static void fix_ids(loader *ld, pmx_profile *pf) {
+#define EACH_LIST(DO)                                                           \
+    DO(proxies, proxy_count)                                                    \
+    DO(rules, rule_count)                                                       \
+    DO(chains, chain_count)                                                     \
+    DO(vpns, vpn_count)
+#define DROP_DUPLICATES(list, count)                                            \
+    for (size_t i = 0; i < pf->count; i++) {                                    \
+        for (size_t j = 0; j < i; j++) {                                        \
+            if (pf->list[i].id == pf->list[j].id) {                             \
+                pf->list[i].id = PMX_ID_NONE; /* the first one keeps it */      \
+            }                                                                   \
+        }                                                                       \
+        if (pf->list[i].id >= pf->next_id) {                                    \
+            pf->next_id = pf->list[i].id + 1;                                   \
+        }                                                                       \
+    }
+#define NUMBER_THE_REST(list, count)                                            \
+    for (size_t i = 0; i < pf->count; i++) {                                    \
+        if (pf->list[i].id == PMX_ID_NONE) {                                    \
+            pf->list[i].id = pmx_profile_next_id(pf);                           \
+            repaired(ld, "an entry had a missing or repeated id; it got a "     \
+                         "new one");                                            \
+        }                                                                       \
+    }
+    EACH_LIST(DROP_DUPLICATES)
+
+    for (size_t i = 0; i <= pf->rule_count; i++) {
+        pmx_rule *r = i < pf->rule_count ? &pf->rules[i] : &pf->default_rule;
+        bool found = r->target_kind == PMX_TARGET_PROXY
+                         ? pmx_profile_find_proxy_c(pf, r->target_id) != NULL
+                         : r->target_kind == PMX_TARGET_CHAIN &&
+                               pmx_profile_find_chain_c(pf, r->target_id) != NULL;
+        if (!found && r->target_id != PMX_ID_NONE) {
+            r->target_id = PMX_ID_NONE;
+            repaired(ld, "a rule pointed at a proxy or chain that is not there");
+        }
+    }
+    for (size_t i = 0; i < pf->chain_count; i++) {
+        pmx_chain *c = &pf->chains[i];
+        for (size_t h = 0; h < c->hop_count; h++) {
+            if (c->hops[h] != PMX_ID_NONE &&
+                pmx_profile_find_proxy_c(pf, c->hops[h]) == NULL) {
+                c->hops[h] = PMX_ID_NONE;
+                repaired(ld, "a chain pointed at a proxy that is not there");
+            }
+        }
+    }
+    EACH_LIST(NUMBER_THE_REST)
+#undef EACH_LIST
+#undef DROP_DUPLICATES
+#undef NUMBER_THE_REST
+}
+
+static pmx_status read_root(loader *ld, const cJSON *root, pmx_profile *pf) {
+    if (strcmp(pmx_json_str(root, "format", ""), PMX_PROFILE_FORMAT) != 0) {
+        return PMX_ERR_PARSE;
+    }
+    int version = pmx_json_int(root, "version", 1);
+    if (version > PMX_PROFILE_VERSION) {
+        PMX_LOGE("The profile was written by a newer version (format %d).", version);
+        return PMX_ERR_UNSUPPORTED;
+    }
+    read_label(ld, root, "label", pf->label, sizeof(pf->label), "Profile");
+    pf->next_id = id_value(field(root, "next_id"));
+    if (pf->next_id == PMX_ID_NONE) {
+        pf->next_id = 1;
+    }
+
+    const cJSON *st = field(root, "settings");
+    if (st != NULL) {
+        pmx_profile_settings *set = &pf->settings;
+        set->dns_through_proxy = read_flag(ld, st, "dns_through_proxy", true);
+        set->demo_traffic = read_flag(ld, st, "demo_traffic", true);
+        set->demo_interval_ms =
+            clamp_int(pmx_json_int(st, "demo_interval_ms", 1500), 50, 3600000);
+        set->autostart = read_flag(ld, st, "autostart", false);
+        read_text(ld, st, "wireguard_path", set->wireguard_path,
+                  sizeof(set->wireguard_path));
+        read_text(ld, st, "openvpn_path", set->openvpn_path,
+                  sizeof(set->openvpn_path));
+        const cJSON *ck = field(st, "check");
+        if (ck != NULL) {
+            read_text(ld, ck, "probe_host", set->check.probe_host,
+                      sizeof(set->check.probe_host));
+            if (set->check.probe_host[0] == '\0') {
+                pmx_strlcpy(set->check.probe_host, "example.com",
+                            sizeof(set->check.probe_host));
+            }
+            if (!read_port(ck, "probe_port", 443, &set->check.probe_port)) {
+                set->check.probe_port = 443;
+            }
+            set->check.timeout_ms =
+                clamp_int(pmx_json_int(ck, "timeout_ms", 5000), 500, 30000);
+            set->check.measure_egress_ip =
+                read_flag(ld, ck, "measure_egress_ip", false);
+            set->check.measure_ping = read_flag(ld, ck, "measure_ping", true);
+            read_text(ld, ck, "egress_service", set->check.egress_service,
+                      sizeof(set->check.egress_service));
+            read_text(ld, ck, "egress_path", set->check.egress_path,
+                      sizeof(set->check.egress_path));
+            if (set->check.egress_path[0] == '\0') {
+                pmx_strlcpy(set->check.egress_path, "/",
+                            sizeof(set->check.egress_path));
+            }
+        }
+    }
+
+    const cJSON *ldn = field(root, "lockdown");
+    if (ldn != NULL) {
+        int mode = read_enum(ldn, "mode", PMX_LOCKDOWN_MODE__COUNT);
+        if (mode < 0) {
+            repaired(ld, "the lockdown mode was not one this version knows; it "
+                         "is now fail closed");
+            mode = PMX_LOCKDOWN_FAIL_CLOSED;
+        }
+        pf->lockdown.mode = (pmx_lockdown_mode)mode;
+        pf->lockdown.block_until_verified =
+            read_flag(ld, ldn, "block_until_verified", true);
+        pf->lockdown.block_dns_leak = read_flag(ld, ldn, "block_dns_leak", true);
+        pf->lockdown.block_ipv6 = read_flag(ld, ldn, "block_ipv6", true);
+        pf->lockdown.health_interval_ms =
+            clamp_int(pmx_json_int(ldn, "health_interval_ms", 4000), 500, 600000);
+        pf->lockdown.failures_before_trip =
+            clamp_int(pmx_json_int(ldn, "failures_before_trip", 2), 1, 100);
+        pf->lockdown.successes_before_restore =
+            clamp_int(pmx_json_int(ldn, "successes_before_restore", 2), 1, 100);
+    }
+
+    /* Out of memory halfway is an error like any other: half a profile, saved on
+     * exit, would replace the whole one. */
+#define READ_LIST(key, type, append, read)                                      \
+    do {                                                                        \
+        const cJSON *arr = read_list(ld, root, key);                            \
+        const cJSON *o = NULL;                                                  \
+        cJSON_ArrayForEach(o, arr) {                                            \
+            type *item = append(pf);                                            \
+            if (item == NULL) {                                                 \
+                return PMX_ERR_NO_MEMORY;                                       \
+            }                                                                   \
+            read(ld, o, item);                                                  \
+        }                                                                       \
+    } while (0)
+    READ_LIST("proxies", pmx_proxy, append_proxy, proxy_from_json);
+    READ_LIST("chains", pmx_chain, append_chain, chain_from_json);
+    READ_LIST("vpns", pmx_vpn, append_vpn, vpn_from_json);
+    READ_LIST("rules", pmx_rule, append_rule, rule_from_json);
+#undef READ_LIST
+    const cJSON *dr = field(root, "default_rule");
+    if (dr != NULL) {
+        rule_from_json(ld, dr, &pf->default_rule);
+    }
+    fix_ids(ld, pf);
+
+    if (ld->bad_field != NULL) {
+        PMX_LOGE("Profile refused: \"%s\" is too long or not of the expected "
+                 "kind.",
+                 ld->bad_field);
+        return PMX_ERR_PARSE;
+    }
+    return PMX_OK;
+}
+
 pmx_status pmx_profile_from_json(pmx_profile *pf, const char *json) {
     if (pf == NULL || json == NULL) {
         return PMX_ERR_INVALID_ARG;
     }
-    cJSON *root = cJSON_Parse(json);
+    /* Text after the closing brace means the file is not what was written. */
+    cJSON *root = cJSON_ParseWithOpts(json, NULL, true);
     if (root == NULL) {
         return PMX_ERR_PARSE;
     }
-    const char *fmt = pmx_json_str(root, "format", "");
-    if (strcmp(fmt, PMX_PROFILE_FORMAT) != 0) {
-        cJSON_Delete(root);
-        return PMX_ERR_PARSE;
-    }
-
-    pmx_profile_init(pf);
-    pmx_json_str_into(root, "label", pf->label, sizeof(pf->label), "Profile");
-    pf->next_id = (pmx_id)pmx_json_int(root, "next_id", 1);
-
-    const cJSON *st = cJSON_GetObjectItemCaseSensitive(root, "settings");
-    if (st != NULL) {
-        pf->settings.dns_through_proxy = pmx_json_bool(st, "dns_through_proxy", true);
-        pf->settings.demo_traffic = pmx_json_bool(st, "demo_traffic", true);
-        pf->settings.demo_interval_ms = pmx_json_int(st, "demo_interval_ms", 1500);
-        pf->settings.autostart = pmx_json_bool(st, "autostart", false);
-        pmx_json_str_into(st, "wireguard_path", pf->settings.wireguard_path,
-                          sizeof(pf->settings.wireguard_path), "");
-        pmx_json_str_into(st, "openvpn_path", pf->settings.openvpn_path,
-                          sizeof(pf->settings.openvpn_path), "");
-        const cJSON *ck = cJSON_GetObjectItemCaseSensitive(st, "check");
-        if (ck != NULL) {
-            pmx_json_str_into(ck, "probe_host", pf->settings.check.probe_host,
-                              sizeof(pf->settings.check.probe_host), "example.com");
-            pf->settings.check.probe_port =
-                (pmx_port)pmx_json_int(ck, "probe_port", 443);
-            pf->settings.check.timeout_ms =
-                clamp_int(pmx_json_int(ck, "timeout_ms", 5000), 500, 30000);
-            pf->settings.check.measure_egress_ip =
-                pmx_json_bool(ck, "measure_egress_ip", false);
-            pf->settings.check.measure_ping = pmx_json_bool(ck, "measure_ping", true);
-            pmx_json_str_into(ck, "egress_service",
-                              pf->settings.check.egress_service,
-                              sizeof(pf->settings.check.egress_service), "");
-            pmx_json_str_into(ck, "egress_path", pf->settings.check.egress_path,
-                              sizeof(pf->settings.check.egress_path), "/");
-        }
-    }
-
-    const cJSON *ld = cJSON_GetObjectItemCaseSensitive(root, "lockdown");
-    if (ld != NULL) {
-        pf->lockdown.mode =
-            (pmx_lockdown_mode)pmx_json_int(ld, "mode", PMX_LOCKDOWN_FAIL_CLOSED);
-        pf->lockdown.block_until_verified =
-            pmx_json_bool(ld, "block_until_verified", true);
-        pf->lockdown.block_dns_leak = pmx_json_bool(ld, "block_dns_leak", true);
-        pf->lockdown.block_ipv6 = pmx_json_bool(ld, "block_ipv6", true);
-        pf->lockdown.health_interval_ms =
-            clamp_int(pmx_json_int(ld, "health_interval_ms", 4000), 500, 600000);
-        pf->lockdown.failures_before_trip =
-            clamp_int(pmx_json_int(ld, "failures_before_trip", 2), 1, 100);
-        pf->lockdown.successes_before_restore =
-            clamp_int(pmx_json_int(ld, "successes_before_restore", 2), 1, 100);
-    }
-
-    const cJSON *parr = cJSON_GetObjectItemCaseSensitive(root, "proxies");
-    if (cJSON_IsArray(parr)) {
-        const cJSON *o = NULL;
-        cJSON_ArrayForEach(o, parr) {
-            pmx_proxy *p = append_proxy(pf);
-            if (p == NULL) {
-                break;
-            }
-            pmx_proxy_init(p);
-            p->id = (pmx_id)pmx_json_int(o, "id", 0);
-            pmx_json_str_into(o, "label", p->label, sizeof(p->label), "Proxy");
-            pmx_proxy_type type = PMX_PROXY_SOCKS5;
-            pmx_proxy_type_from_str(pmx_json_str(o, "type", "socks5"), &type);
-            p->type = type;
-            pmx_json_str_into(o, "host", p->host, sizeof(p->host), "");
-            p->port = (pmx_port)pmx_json_int(o, "port", 1080);
-            p->use_auth = pmx_json_bool(o, "use_auth", false);
-            pmx_json_str_into(o, "username", p->username, sizeof(p->username), "");
-            pmx_json_str_into(o, "password", p->password, sizeof(p->password), "");
-            p->enabled = pmx_json_bool(o, "enabled", true);
-        }
-    }
-
-    const cJSON *carr = cJSON_GetObjectItemCaseSensitive(root, "chains");
-    if (cJSON_IsArray(carr)) {
-        const cJSON *o = NULL;
-        cJSON_ArrayForEach(o, carr) {
-            pmx_chain *c = append_chain(pf);
-            if (c == NULL) {
-                break;
-            }
-            pmx_chain_init(c);
-            c->id = (pmx_id)pmx_json_int(o, "id", 0);
-            pmx_json_str_into(o, "label", c->label, sizeof(c->label), "Chain");
-            c->mode = (pmx_chain_mode)pmx_json_int(o, "mode", PMX_CHAIN_SEQUENTIAL);
-            c->enabled = pmx_json_bool(o, "enabled", true);
-            const cJSON *hops = cJSON_GetObjectItemCaseSensitive(o, "hops");
-            if (cJSON_IsArray(hops)) {
-                const cJSON *hv = NULL;
-                cJSON_ArrayForEach(hv, hops) {
-                    if (cJSON_IsNumber(hv) && c->hop_count < PMX_MAX_CHAIN_HOPS) {
-                        c->hops[c->hop_count++] = (pmx_id)hv->valuedouble;
-                    }
-                }
-            }
-        }
-    }
-
-    const cJSON *varr = cJSON_GetObjectItemCaseSensitive(root, "vpns");
-    if (cJSON_IsArray(varr)) {
-        const cJSON *o = NULL;
-        cJSON_ArrayForEach(o, varr) {
-            pmx_vpn *v = append_vpn(pf);
-            if (v == NULL) {
-                break;
-            }
-            pmx_vpn_init(v);
-            v->id = (pmx_id)pmx_json_int(o, "id", 0);
-            pmx_json_str_into(o, "label", v->label, sizeof(v->label), "VPN");
-            v->kind = (pmx_vpn_kind)pmx_json_int(o, "kind", PMX_VPN_WIREGUARD);
-            v->enabled = pmx_json_bool(o, "enabled", true);
-            pmx_json_str_into(o, "config_path", v->config_path,
-                              sizeof(v->config_path), "");
-            pmx_json_str_into(o, "dns", v->dns, sizeof(v->dns), "");
-            v->mtu = pmx_json_int(o, "mtu", 0);
-            pmx_json_str_into(o, "address", v->address, sizeof(v->address), "");
-            pmx_json_str_into(o, "allowed_ips", v->allowed_ips,
-                              sizeof(v->allowed_ips), "");
-            pmx_json_str_into(o, "peer_public_key", v->peer_public_key,
-                              sizeof(v->peer_public_key), "");
-            v->persistent_keepalive = pmx_json_int(o, "keepalive", 0);
-            pmx_json_str_into(o, "cipher", v->cipher, sizeof(v->cipher), "");
-            pmx_json_str_into(o, "auth", v->auth_digest, sizeof(v->auth_digest), "");
-            pmx_json_str_into(o, "dev", v->dev, sizeof(v->dev), "");
-            v->has_private_key = pmx_json_bool(o, "has_private_key", false);
-            v->has_preshared_key = pmx_json_bool(o, "has_preshared_key", false);
-            v->has_inline_secrets = pmx_json_bool(o, "has_inline_secrets", false);
-            v->requires_user_pass = pmx_json_bool(o, "requires_user_pass", false);
-            v->full_tunnel = pmx_json_bool(o, "full_tunnel", false);
-            const cJSON *eps = cJSON_GetObjectItemCaseSensitive(o, "endpoints");
-            if (cJSON_IsArray(eps)) {
-                const cJSON *e = NULL;
-                cJSON_ArrayForEach(e, eps) {
-                    if (v->endpoint_count >= PMX_MAX_VPN_ENDPOINTS) {
-                        break;
-                    }
-                    pmx_vpn_endpoint *ep = &v->endpoints[v->endpoint_count++];
-                    memset(ep, 0, sizeof(*ep));
-                    pmx_json_str_into(e, "host", ep->host, sizeof(ep->host), "");
-                    ep->port = (pmx_port)pmx_json_int(e, "port", 0);
-                    ep->udp = pmx_json_bool(e, "udp", true);
-                }
-            }
-        }
-    }
-
-    const cJSON *rarr = cJSON_GetObjectItemCaseSensitive(root, "rules");
-    if (cJSON_IsArray(rarr)) {
-        const cJSON *o = NULL;
-        cJSON_ArrayForEach(o, rarr) {
-            pmx_rule *r = append_rule(pf);
-            if (r == NULL) {
-                break;
-            }
-            rule_from_json(o, r);
-        }
-    }
-
-    const cJSON *dr = cJSON_GetObjectItemCaseSensitive(root, "default_rule");
-    if (dr != NULL) {
-        rule_from_json(dr, &pf->default_rule);
-    }
-
-    /* Make sure next_id can never collide with a stored id. */
-    for (size_t i = 0; i < pf->proxy_count; i++) {
-        if (pf->proxies[i].id >= pf->next_id) pf->next_id = pf->proxies[i].id + 1;
-    }
-    for (size_t i = 0; i < pf->rule_count; i++) {
-        if (pf->rules[i].id >= pf->next_id) pf->next_id = pf->rules[i].id + 1;
-    }
-    for (size_t i = 0; i < pf->chain_count; i++) {
-        if (pf->chains[i].id >= pf->next_id) pf->next_id = pf->chains[i].id + 1;
-    }
-
+    loader ld = {0};
+    pmx_profile tmp;
+    pmx_profile_init(&tmp);
+    pmx_status st = read_root(&ld, root, &tmp);
     cJSON_Delete(root);
+    if (st != PMX_OK) {
+        pmx_profile_free(&tmp);
+        return st;
+    }
+    pmx_profile_free(pf);
+    *pf = tmp;
     return PMX_OK;
 }
 
@@ -1022,77 +1416,8 @@ void pmx_profile_string_free(char *s) { free(s); }
 
 /* ------------------------------------------------------------ file I/O */
 
-static pmx_status read_whole_file(const char *path, char **out, size_t *out_len) {
-    FILE *f = fopen(path, "rb");
-    if (f == NULL) {
-        return PMX_ERR_IO;
-    }
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    if (sz < 0) {
-        fclose(f);
-        return PMX_ERR_IO;
-    }
-    fseek(f, 0, SEEK_SET);
-    char *buf = (char *)malloc((size_t)sz + 1);
-    if (buf == NULL) {
-        fclose(f);
-        return PMX_ERR_NO_MEMORY;
-    }
-    size_t rd = fread(buf, 1, (size_t)sz, f);
-    fclose(f);
-    buf[rd] = '\0';
-    *out = buf;
-    if (out_len != NULL) {
-        *out_len = rd;
-    }
-    return PMX_OK;
-}
-
-/* Write `len` bytes atomically: temp file + flush + rename over the target.
- * (Windows rename() fails if the target exists, hence the remove().) */
-static pmx_status write_file_atomic(const char *path, const void *bytes,
-                                    size_t len) {
-    char tmp[PMX_MAX_PATH + 8];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    FILE *f = fopen(tmp, "wb");
-    if (f == NULL) {
-        return PMX_ERR_IO;
-    }
-    size_t wr = (len > 0) ? fwrite(bytes, 1, len, f) : 0;
-    fflush(f);
-    fclose(f);
-    if (wr != len) {
-        remove(tmp);
-        return PMX_ERR_IO;
-    }
-
-    /* Replace atomically, WITHOUT deleting the target first.
-     *
-     * The old sequence was remove(path) then rename(tmp, path), which opens a
-     * window where the user has no profile at all — and if the rename then
-     * fails (on Windows a sharing violation from an AV scanner or the search
-     * indexer briefly holding the temp file is a real occurrence) the temp was
-     * removed too and BOTH files were gone. That became a live data-loss path
-     * the moment pmx_profile_load started rewriting the file to migrate legacy
-     * plaintext: merely opening the app could destroy the profile.
-     *
-     * MoveFileEx with MOVEFILE_REPLACE_EXISTING replaces in one step, so a
-     * failure leaves the original untouched. POSIX rename() already has that
-     * semantic. Either way, on failure we keep the temp for diagnosis rather
-     * than deleting the only surviving copy of the new content. */
-#if defined(_WIN32)
-    if (!MoveFileExA(tmp, path,
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        return PMX_ERR_IO;
-    }
-#else
-    if (rename(tmp, path) != 0) {
-        return PMX_ERR_IO;
-    }
-#endif
-    return PMX_OK;
-}
+/* Rules with every pattern full come to a few MB at most. */
+#define PMX_MAX_PROFILE_BYTES (64u * 1024u * 1024u)
 
 /* On-disk container for a sealed profile:
  *   [0..7]   magic "PMXSEAL\0"      (trailing NUL: never mistaken for text JSON)
@@ -1134,6 +1459,25 @@ pmx_status pmx_profile_save(const pmx_profile *pf, const char *path) {
     }
     size_t json_len = strlen(json);
 
+    /* Read it back before it replaces the file. The JSON writer drops an item it
+     * has no memory for without saying so, and a text this version would refuse
+     * to load must not reach the disk either. */
+    pmx_profile back;
+    pmx_profile_init(&back);
+    st = pmx_profile_from_json(&back, json);
+    bool whole = st == PMX_OK && back.proxy_count == pf->proxy_count &&
+                 back.rule_count == pf->rule_count &&
+                 back.chain_count == pf->chain_count &&
+                 back.vpn_count == pf->vpn_count;
+    pmx_profile_free(&back);
+    if (!whole) {
+        pmx_protect_wipe(json, json_len);
+        pmx_profile_string_free(json);
+        PMX_LOGE("Profile '%s' did not survive being written out; nothing saved.",
+                 pf->label);
+        return st == PMX_OK ? PMX_ERR_NO_MEMORY : st;
+    }
+
     if (pmx_protect_available()) {
         void *sealed = NULL;
         size_t sealed_len = 0;
@@ -1161,7 +1505,7 @@ pmx_status pmx_profile_save(const pmx_profile *pf, const char *path) {
         memcpy(container + PMX_SEAL_HEADER, sealed, sealed_len);
         pmx_protect_free(sealed);
 
-        st = write_file_atomic(path, container, total);
+        st = pmx_fs_write_atomic(path, container, total);
         free(container);
         if (st != PMX_OK) {
             return st;
@@ -1171,13 +1515,13 @@ pmx_status pmx_profile_save(const pmx_profile *pf, const char *path) {
     }
 
     /* No at-rest crypto provider on this platform: write plaintext, loudly. */
-    st = write_file_atomic(path, json, json_len);
+    st = pmx_fs_write_atomic(path, json, json_len);
     pmx_protect_wipe(json, json_len);
     pmx_profile_string_free(json);
     if (st != PMX_OK) {
         return st;
     }
-    PMX_LOGW("Saved profile '%s' to %s (PLAINTEXT — no at-rest encryption "
+    PMX_LOGW("Saved profile '%s' to %s (PLAINTEXT: no at-rest encryption "
              "provider on this platform)",
              pf->label, path);
     return PMX_OK;
@@ -1189,7 +1533,7 @@ pmx_status pmx_profile_load(pmx_profile *pf, const char *path) {
     }
     char *buf = NULL;
     size_t len = 0;
-    pmx_status st = read_whole_file(path, &buf, &len);
+    pmx_status st = pmx_fs_read(path, PMX_MAX_PROFILE_BYTES, &buf, &len);
     if (st != PMX_OK) {
         return st;
     }
@@ -1219,7 +1563,7 @@ pmx_status pmx_profile_load(pmx_profile *pf, const char *path) {
         st = pmx_protect_unseal(buf + PMX_SEAL_HEADER, plen, &plain, &plain_len);
         free(buf);
         if (st != PMX_OK) {
-            PMX_LOGE("Profile %s could not be decrypted (%s) — it was likely "
+            PMX_LOGE("Profile %s could not be decrypted (%s). It was likely "
                      "created by a different user or on another machine.",
                      path, pmx_status_str(st));
             return PMX_ERR_CRYPTO;
@@ -1246,8 +1590,8 @@ pmx_status pmx_profile_load(pmx_profile *pf, const char *path) {
         return st;
     }
 
-    /* Legacy plaintext JSON. Parse it, then transparently re-seal it in place
-     * so credentials stop sitting on disk in cleartext from now on. */
+    /* Plain text: from an old version, another system, or written by hand. Loading
+     * leaves it as it is; the next save seals it. */
     st = pmx_profile_from_json(pf, buf);
     pmx_protect_wipe(buf, len);
     free(buf);
@@ -1256,19 +1600,34 @@ pmx_status pmx_profile_load(pmx_profile *pf, const char *path) {
     }
     pmx_strlcpy(pf->path, path, sizeof(pf->path));
 
+    PMX_LOGI("Loaded profile '%s' from %s (plain text)", pf->label, path);
     if (pmx_protect_available()) {
-        pmx_status mst = pmx_profile_save(pf, path); /* now writes a sealed file */
-        if (mst == PMX_OK) {
-            PMX_LOGI("Migrated plaintext profile '%s' at %s to sealed at-rest "
-                     "storage.",
-                     pf->label, path);
-        } else {
-            PMX_LOGW("Loaded plaintext profile '%s' but could not migrate it to "
-                     "sealed storage (%s); it remains plaintext for now.",
-                     pf->label, pmx_status_str(mst));
-        }
-    } else {
-        PMX_LOGI("Loaded profile '%s' from %s (plaintext)", pf->label, path);
+        PMX_LOGW("The profile is not encrypted. Save it once to encrypt it.");
     }
     return PMX_OK;
+}
+
+int pmx_profile_first_match(const pmx_profile *pf, const pmx_conn_query *q) {
+    if (pf == NULL || q == NULL) {
+        return -1;
+    }
+    for (size_t i = 0; i < pf->rule_count; i++) {
+        if (pf->rules[i].enabled && pmx_rule_matches(&pf->rules[i], q)) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+int pmx_profile_shadowed_by(const pmx_profile *pf, size_t index) {
+    if (pf == NULL || index >= pf->rule_count) {
+        return -1;
+    }
+    for (size_t i = 0; i < index; i++) {
+        if (pf->rules[i].enabled &&
+            pmx_rule_covers(&pf->rules[i], &pf->rules[index])) {
+            return (int)i;
+        }
+    }
+    return -1;
 }

@@ -27,7 +27,15 @@ int main(void) {
     pmx_profile *pf = pmx_engine_profile(e);
     CHECK(pf != NULL);
 
-    /* The seeded profile routes browsers through the Tor proxy. */
+    /* Switch on the example rule and proxy of the seeded profile. */
+    for (size_t i = 0; i < pf->proxy_count; i++) {
+        pf->proxies[i].enabled = true;
+    }
+    for (size_t i = 0; i < pf->rule_count; i++) {
+        pf->rules[i].enabled = true;
+    }
+    pmx_engine_pump(e);
+
     pmx_flow f;
     memset(&f, 0, sizeof(f));
     pmx_strlcpy(f.app_name, "chrome.exe", sizeof(f.app_name));
@@ -41,6 +49,7 @@ int main(void) {
 
     /* It must agree with the direct resolver. */
     pmx_conn_query q;
+    memset(&q, 0, sizeof(q));
     q.app_name = f.app_name;
     q.app_path = f.app_path;
     q.host = f.dst_host;
@@ -72,10 +81,18 @@ int main(void) {
     pmx_engine_decide(e, &f, &d);
     CHECK_EQ_INT(d.verdict, PMX_VERDICT_BLOCK);
 
-    /* NULL-safety: decide must always produce a usable decision. */
+    /* decide always produces a usable decision, and without rules to go by, or
+     * with an action nobody knows, that is a refusal. */
     pmx_decision safe;
     pmx_engine_decide(NULL, &f, &safe);
-    CHECK_EQ_INT(safe.verdict, PMX_VERDICT_DIRECT);
+    CHECK_EQ_INT(safe.verdict, PMX_VERDICT_BLOCK);
+    pmx_engine_decide(e, NULL, &safe);
+    CHECK_EQ_INT(safe.verdict, PMX_VERDICT_BLOCK);
+    CHECK_EQ_INT(pmx_resolve_with_profile(NULL, &q).verdict, PMX_VERDICT_BLOCK);
+    pf->default_rule.action = (pmx_action)77;
+    pmx_engine_pump(e);
+    pmx_engine_decide(e, &f, &safe);
+    CHECK_EQ_INT(safe.verdict, PMX_VERDICT_BLOCK);
 
     pmx_engine_destroy(e);
     return pmx_test_report();

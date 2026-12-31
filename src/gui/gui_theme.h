@@ -16,7 +16,7 @@ typedef struct gui_theme {
     float bg_top[4];    /* top of the subtle vertical bg gradient     */
     float bg_mid[4];    /* the gradient's middle stop (42% down)      */
     float surface[4];   /* OPAQUE surface: popups, sidebar base       */
-    float glass[4];     /* translucent card wash over the gradient    */
+    float glass[4];     /* raised panel surface                       */
     float surface2[4];  /* elevated surface, hovered rows (may be
                            translucent — always drawn over bg/glass)  */
     float border[4];
@@ -32,6 +32,10 @@ typedef struct gui_theme {
     float ok[4];     /* healthy / direct        */
     float warn[4];   /* caution / failing over  */
     float danger[4]; /* error / block / tripped */
+
+    /* Strength of the colored fill behind a selected choice. Text in the same
+     * color sits on it, so it is what keeps that text readable. */
+    float tint;
 } gui_theme;
 
 void gui_theme_dark(gui_theme *t);

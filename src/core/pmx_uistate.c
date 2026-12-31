@@ -1,5 +1,5 @@
 /*
- * pmx_uistate.c — plain-JSON persistence for machine-local UI preferences.
+ * pmx_uistate.c: plain-JSON persistence for machine-local UI preferences.
  *
  * Unlike the profile this file is NOT sealed: it never holds a secret, and it
  * must stay loadable even when the profile can't be (the "profile unreadable,
@@ -7,9 +7,9 @@
  */
 #include "proximight/pmx_uistate.h"
 
+#include "pmx_fs.h"
 #include "pmx_json.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -63,6 +63,8 @@ pmx_status pmx_uistate_to_json(const pmx_uistate *st, char **out) {
     cJSON_AddBoolToObject(root, "maximized", st->maximized);
     cJSON_AddBoolToObject(root, "log_autoscroll", st->log_autoscroll);
     cJSON_AddBoolToObject(root, "minimize_to_tray", st->minimize_to_tray);
+    cJSON_AddBoolToObject(root, "real_traffic", st->real_traffic);
+    cJSON_AddBoolToObject(root, "real_reviewed", st->real_reviewed);
 
     char *text = cJSON_Print(root);
     cJSON_Delete(root);
@@ -106,6 +108,8 @@ pmx_status pmx_uistate_from_json(pmx_uistate *st, const char *json) {
     st->log_autoscroll = pmx_json_bool(root, "log_autoscroll", st->log_autoscroll);
     st->minimize_to_tray =
         pmx_json_bool(root, "minimize_to_tray", st->minimize_to_tray);
+    st->real_traffic = pmx_json_bool(root, "real_traffic", st->real_traffic);
+    st->real_reviewed = pmx_json_bool(root, "real_reviewed", st->real_reviewed);
     cJSON_Delete(root);
     return PMX_OK;
 }
@@ -116,37 +120,22 @@ void pmx_uistate_string_free(char *s) {
     }
 }
 
+/* A UI-state file is a few hundred bytes; anything past 1 MiB is not ours. */
+#define PMX_UISTATE_MAX_BYTES (1024u * 1024u)
+
 pmx_status pmx_uistate_load(pmx_uistate *st, const char *path) {
     if (st == NULL || path == NULL) {
         return PMX_ERR_INVALID_ARG;
     }
     pmx_uistate_defaults(st);
-    FILE *f = fopen(path, "rb");
-    if (f == NULL) {
-        return PMX_ERR_IO;
+    char *buf = NULL;
+    size_t len = 0;
+    pmx_status s = pmx_fs_read(path, PMX_UISTATE_MAX_BYTES, &buf, &len);
+    if (s == PMX_OK) {
+        s = pmx_uistate_from_json(st, buf);
+        free(buf);
     }
-    if (fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        return PMX_ERR_IO;
-    }
-    long len = ftell(f);
-    /* A UI-state file is a few hundred bytes; anything past 1 MiB is not ours. */
-    if (len < 0 || len > 1024 * 1024) {
-        fclose(f);
-        return PMX_ERR_PARSE;
-    }
-    rewind(f);
-    char *buf = (char *)malloc((size_t)len + 1);
-    if (buf == NULL) {
-        fclose(f);
-        return PMX_ERR_NO_MEMORY;
-    }
-    size_t got = fread(buf, 1, (size_t)len, f);
-    fclose(f);
-    buf[got] = '\0';
-    pmx_status st_parse = pmx_uistate_from_json(st, buf);
-    free(buf);
-    return st_parse;
+    return s;
 }
 
 pmx_status pmx_uistate_save(const pmx_uistate *st, const char *path) {
@@ -155,17 +144,9 @@ pmx_status pmx_uistate_save(const pmx_uistate *st, const char *path) {
     }
     char *text = NULL;
     pmx_status s = pmx_uistate_to_json(st, &text);
-    if (s != PMX_OK) {
-        return s;
-    }
-    FILE *f = fopen(path, "wb");
-    if (f == NULL) {
+    if (s == PMX_OK) {
+        s = pmx_fs_write_atomic(path, text, strlen(text));
         pmx_uistate_string_free(text);
-        return PMX_ERR_IO;
     }
-    size_t len = strlen(text);
-    size_t put = fwrite(text, 1, len, f);
-    int close_err = fclose(f);
-    pmx_uistate_string_free(text);
-    return (put == len && close_err == 0) ? PMX_OK : PMX_ERR_IO;
+    return s;
 }

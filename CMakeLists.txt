@@ -1,23 +1,23 @@
 cmake_minimum_required(VERSION 3.24)
 
+# The one place the version is written. pmx_version.h and the Windows version
+# resource are generated from it; tests/test_version.c checks the built program.
 project(ProxiMight
-    VERSION 2.1.0
-    DESCRIPTION "A per-application proxifier for Windows & macOS"
-    LANGUAGES C CXX
+  VERSION 3.0.0
+  DESCRIPTION "Per-application proxifier for Windows"
+  LANGUAGES C CXX
 )
 
 # --------------------------------------------------------------------------- #
-#  Release packaging                                                          #
+#  Options                                                                    #
 # --------------------------------------------------------------------------- #
-# Link the CRT statically so the shipped binary really is the single file the
-# release notes promise. Without this the exe imports VCRUNTIME140.dll and the
-# UCRT api-ms-win-crt-* set, i.e. it needs the Visual C++ redistributable —
-# which the release README explicitly says it does not. OFF for ordinary dev
-# builds: /MT slows incremental linking and is irrelevant there.
+option(PMX_BUILD_GUI "Build the desktop program (OFF: engine and tests only)" ON)
+
+# Without this the exe needs the Visual C++ redistributable. OFF for ordinary
+# dev builds, where /MT only slows linking down.
 option(PMX_STATIC_RUNTIME "Link the MSVC runtime statically (release packaging)" OFF)
 if(PMX_STATIC_RUNTIME AND MSVC)
-    # Needs CMP0091 NEW, which cmake_minimum_required(3.24) already gives us.
-    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
 # --------------------------------------------------------------------------- #
@@ -30,46 +30,44 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-    set(CMAKE_BUILD_TYPE Debug CACHE STRING "" FORCE)
+  set(CMAKE_BUILD_TYPE Debug CACHE STRING "" FORCE)
 endif()
 
-# The app carries a Win32 ICON resource (src/gui/proximight.rc) so the .exe shows
-# the chain-link mark in Explorer. RC isn't in project(LANGUAGES) above because
-# it only exists on Windows.
+# Icon, version block and manifest. RC only exists on Windows, so it is not in
+# project(LANGUAGES).
 if(WIN32)
-    enable_language(RC)
+  enable_language(RC)
 endif()
 
-# One place for the runnable binary + its shared assets.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
-# Position-independent code everywhere (keeps static deps happy).
-set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(PMX_GENERATED_INCLUDE_DIR "${CMAKE_BINARY_DIR}/generated")
+configure_file(include/proximight/pmx_version.h.in
+  "${PMX_GENERATED_INCLUDE_DIR}/proximight/pmx_version.h" @ONLY)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(CompilerWarnings)
+# Before the dependencies: control flow guard only holds when every object in
+# the program was compiled with it.
+include(Hardening)
 
 enable_testing()
 
-# --------------------------------------------------------------------------- #
-#  Dependencies (FetchContent: glfw, cimgui+imgui, cJSON)                     #
-# --------------------------------------------------------------------------- #
 include(cmake/dependencies.cmake)
 
 # --------------------------------------------------------------------------- #
 #  Subprojects                                                                #
 # --------------------------------------------------------------------------- #
 add_subdirectory(src/core)     # proximight_core   (portable C engine + backends)
-add_subdirectory(src/gui)      # proximight        (the app executable)
+if(PMX_BUILD_GUI)
+  add_subdirectory(src/gui)    # proximight        (the desktop program)
+endif()
 add_subdirectory(tests)        # CTest unit tests
 
-# --------------------------------------------------------------------------- #
-#  Summary                                                                    #
-# --------------------------------------------------------------------------- #
 message(STATUS "")
 message(STATUS "ProxiMight ${PROJECT_VERSION}")
 message(STATUS "  build type      : ${CMAKE_BUILD_TYPE}")
 message(STATUS "  C / C++         : ${CMAKE_C_COMPILER_ID} / ${CMAKE_CXX_COMPILER_ID}")
+message(STATUS "  desktop program : ${PMX_BUILD_GUI}")
 message(STATUS "  output dir      : ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
-message(STATUS "  cimgui source   : ${CIMGUI_SOURCE_DIR}")
 message(STATUS "")

@@ -23,7 +23,7 @@ PMX_BEGIN_DECLS
 #define PMX_PROFILE_VERSION 1
 
 typedef struct pmx_profile_settings {
-    bool dns_through_proxy; /* resolve target names at the proxy, not locally */
+    bool dns_through_proxy; /* no effect; kept because older files have it      */
     bool demo_traffic;      /* stub backend: generate synthetic flows          */
     int demo_interval_ms;
     bool autostart;         /* start the engine as soon as the app launches    */
@@ -66,8 +66,14 @@ void pmx_profile_clear(pmx_profile *pf); /* empties lists, keeps allocations */
  * against without locking the live profile. */
 pmx_status pmx_profile_copy(pmx_profile *dst, const pmx_profile *src);
 
-/* Populate a friendly starter profile (a couple of example proxies, a sensible
- * default rule, safe lockdown defaults) so the app is useful on first launch. */
+/* True when both hold the same user-visible content, credentials included. The
+ * path, the id counter and the array capacities do not count: none of them is
+ * something the user edits. */
+bool pmx_profile_equal(const pmx_profile *a, const pmx_profile *b);
+
+/* The profile of a first run: local traffic and everything else direct, two
+ * example proxies and a browser rule that are off, and the kill switch off. Start
+ * with the real backend then changes nothing on the machine. */
 void pmx_profile_seed_defaults(pmx_profile *pf);
 
 pmx_id pmx_profile_next_id(pmx_profile *pf);
@@ -117,15 +123,35 @@ void pmx_profile_target_label(const pmx_profile *pf, pmx_target_kind kind,
  * parse). Returns PMX_OK or the first problem; *msg (optional) explains. */
 pmx_status pmx_profile_validate(const pmx_profile *pf, char *msg, size_t msg_size);
 
-/* --- persistence (JSON) ------------------------------------------------- */
+/* --- persistence (JSON) -------------------------------------------------
+ *
+ * Paths are UTF-8. A save replaces the file in one step, so an error or a power
+ * cut leaves the old one. A load changes `pf` only when it succeeds:
+ *   PMX_ERR_NOT_FOUND    there is no file (a first run)
+ *   PMX_ERR_IO           there is one that could not be read
+ *   PMX_ERR_PARSE        not a profile, damaged, or with a value that this
+ *                        version cannot hold without changing its meaning
+ *   PMX_ERR_UNSUPPORTED  written by a newer version
+ *   PMX_ERR_CRYPTO       sealed for another user or machine
+ * After anything but NOT_FOUND the file must not be overwritten. Values that are
+ * wrong but harmless to replace (unknown enums, bad ids and ports, references to
+ * nothing) are replaced by what lets the least traffic out, and logged. */
 pmx_status pmx_profile_save(const pmx_profile *pf, const char *path);
 pmx_status pmx_profile_load(pmx_profile *pf, const char *path);
 
 /* Serialize/parse to an in-memory string (used by save/load and tests). Caller
  * frees *out with pmx_profile_string_free. */
 pmx_status pmx_profile_to_json(const pmx_profile *pf, char **out);
-pmx_status pmx_profile_from_json(pmx_profile *pf, const char *json);
+pmx_status pmx_profile_from_json(pmx_profile *pf, const char *json); /* `pf` initialized */
 void pmx_profile_string_free(char *s);
+
+/* Index of the first enabled rule that matches `q`, or -1 for the Default rule. */
+int pmx_profile_first_match(const pmx_profile *pf, const pmx_conn_query *q);
+
+/* Index of an earlier enabled rule that already catches everything the rule at
+ * `index` could match, so that rule can never fire. -1 when there is none or it
+ * cannot be proven. Conservative: a non-negative answer is always right. */
+int pmx_profile_shadowed_by(const pmx_profile *pf, size_t index);
 
 PMX_END_DECLS
 

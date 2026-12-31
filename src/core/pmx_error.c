@@ -22,6 +22,12 @@ const char *pmx_status_str(pmx_status status) {
     case PMX_ERR_BACKEND:        return "backend error";
     case PMX_ERR_FIREWALL:       return "firewall error";
     case PMX_ERR_PERMISSION:     return "insufficient privilege";
+    case PMX_ERR_TARGET:         return "proxy could not reach the destination";
+    case PMX_ERR_TLS:            return "no secure connection to the proxy";
+    case PMX_ERR_CERT_UNTRUSTED: return "proxy certificate is not trusted";
+    case PMX_ERR_CERT_NAME:      return "proxy certificate is for another name";
+    case PMX_ERR_CERT_EXPIRED:   return "proxy certificate has expired or is not valid yet";
+    case PMX_ERR_PROXY_FORBIDS:  return "proxy does not allow the destination";
     case PMX_STATUS__COUNT:      break;
     }
     return "unknown error";

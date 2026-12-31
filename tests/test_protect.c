@@ -260,7 +260,7 @@ int main(void) {
     }
     remove(path);
 
-    /* ---- a legacy plaintext profile is migrated to sealed on load ----- */
+    /* ---- a legacy plaintext profile loads, and the next save seals it ----- */
     {
         pmx_profile a;
         pmx_profile_seed_defaults(&a);
@@ -285,11 +285,12 @@ int main(void) {
         CHECK(raw != NULL && bytes_contain(raw, flen, SECRET));
         free(raw);
 
-        /* Loading it parses AND rewrites it sealed. */
+        /* Loading leaves the file alone (test_profile_safety), saving seals it. */
         pmx_profile b;
         pmx_profile_init(&b);
         CHECK(pmx_profile_load(&b, path) == PMX_OK);
         CHECK(b.proxy_count == a.proxy_count);
+        CHECK(pmx_profile_save(&b, path) == PMX_OK);
 
         raw = read_all(path, &flen);
         CHECK(raw != NULL);

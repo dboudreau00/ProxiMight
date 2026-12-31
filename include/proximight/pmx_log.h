@@ -32,6 +32,10 @@ typedef void (*pmx_log_sink_fn)(void *user, pmx_log_level level, uint64_t ts_ms,
 pmx_status pmx_log_init(const char *file_path, pmx_log_level min_level);
 void pmx_log_shutdown(void);
 
+/* The log file never grows past this (5 MB). A full one becomes "<file>.old", which
+ * replaces the one before it. Call it before pmx_log_init. */
+void pmx_log_set_max_bytes(size_t bytes);
+
 void pmx_log_set_level(pmx_log_level min_level);
 pmx_log_level pmx_log_get_level(void);
 

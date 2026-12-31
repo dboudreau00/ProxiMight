@@ -20,7 +20,8 @@ PMX_BEGIN_DECLS
 typedef struct pmx_check_opts {
     char probe_host[PMX_MAX_HOST]; /* target to CONNECT to through the proxy */
     pmx_port probe_port;           /* usually 443 or 80                      */
-    int timeout_ms;                /* per-stage timeout                      */
+    int timeout_ms;                /* connect, TLS and handshake together; the
+                                      egress lookup gets the same again      */
     bool measure_egress_ip;        /* do an IP-echo HTTP GET through proxy    */
     char egress_service[PMX_MAX_HOST]; /* host serving a plain-text IP        */
     char egress_path[128];             /* request path, e.g. "/"              */
@@ -43,16 +44,34 @@ typedef struct pmx_check_result {
     uint64_t checked_at_ms;     /* pmx_now_ms() at completion               */
 } pmx_check_result;
 
-/* Synchronous single-proxy check. Blocking, bounded by opts->timeout_ms. */
+/*
+ * Does this result mean that the proxy can be used? The one answer to that question
+ * for the review before Start, the checker and the health watcher.
+ *
+ * A proxy that answers correctly but cannot reach the probe target
+ * (PMX_ERR_TARGET), or whose rules forbid it (PMX_ERR_PROXY_FORBIDS), may be a
+ * company proxy or a tunnel that only knows the hosts
+ * behind it. That is no fault. It is one when the same proxy did reach the same
+ * target before: then its own way out is broken. `reached_before` says which.
+ */
+bool pmx_check_usable(pmx_status status, bool reached_before);
+
+/* Synchronous single-proxy check of any proxy type. Blocking, bounded by
+ * opts->timeout_ms (plus up to 1.5 s when a ping is asked for). */
 pmx_status pmx_check_proxy(const pmx_proxy *p, const pmx_check_opts *opts,
                            pmx_check_result *out);
+
+/* The same, given up with PMX_ERR_STATE as soon as `cancel` is woken. */
+pmx_status pmx_check_proxy_until(const pmx_proxy *p, const pmx_check_opts *opts,
+                                 const pmx_waker *cancel, pmx_check_result *out);
 
 /* ---- async checker ----------------------------------------------------- */
 
 typedef struct pmx_checker pmx_checker;
 
 pmx_checker *pmx_checker_create(const pmx_check_opts *opts);
-void pmx_checker_destroy(pmx_checker *chk); /* stops the worker, then frees */
+/* Abandons what is queued, cancels the check in progress, and frees. */
+void pmx_checker_destroy(pmx_checker *chk);
 
 void pmx_checker_set_opts(pmx_checker *chk, const pmx_check_opts *opts);
 

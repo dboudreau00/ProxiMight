@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows build, tests and package
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Sources only. The key is the file that pins their commits.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/*/_deps/*-src
+            build/*/_deps/*-subbuild
+          key: deps-${{ runner.os }}-${{ hashFiles('cmake/dependencies.cmake') }}
+
+      - name: Debug build, warnings are errors
+        run: tools/build.ps1 -Preset windows-werror
+
+      - name: Test the debug build
+        run: tools/test.ps1 -Preset windows-werror
+
+      # Builds the shipped configuration from clean, runs its tests, checks the
+      # program's DLLs, mitigations and paths, and writes dist/.
+      - name: Build, test and package the release
+        run: tools/package.ps1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ProxiMight-windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-core:
+    name: Portable core on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: cmake --preset linux-core
+      - run: cmake --build --preset linux-core
+      - run: ctest --preset linux-core

@@ -20,6 +20,8 @@ typedef void (*pmx_thread_fn)(void *arg);
 
 pmx_status pmx_thread_start(pmx_thread_fn fn, void *arg, pmx_thread **out);
 void pmx_thread_join(pmx_thread *t); /* joins and frees the handle */
+/* Whether the thread is gone, however it ended. Never waits. */
+bool pmx_thread_ended(pmx_thread *t);
 
 pmx_mutex *pmx_mutex_create(void);
 void pmx_mutex_destroy(pmx_mutex *m);

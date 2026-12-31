@@ -1,10 +1,17 @@
 #include "proximight/pmx_vpn.h"
 #include "proximight/pmx_log.h"
+#include "proximight/pmx_proc.h"
+#include "pmx_fs.h"
+#include "pmx_vpn_cmd.h"
 
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <ctype.h>
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 /* ------------------------------------------------------------- helpers --- */
 
@@ -47,28 +54,6 @@ static void strip_comment(char *s, bool semicolon_too) {
             return;
         }
     }
-}
-
-/* In-place whitespace tokenizer. Returns the token count. */
-static size_t tokenize(char *line, char **tok, size_t max) {
-    size_t n = 0;
-    char *p = line;
-    while (*p != '\0' && n < max) {
-        while (*p != '\0' && isspace((unsigned char)*p)) {
-            p++;
-        }
-        if (*p == '\0') {
-            break;
-        }
-        tok[n++] = p;
-        while (*p != '\0' && !isspace((unsigned char)*p)) {
-            p++;
-        }
-        if (*p != '\0') {
-            *p++ = '\0';
-        }
-    }
-    return n;
 }
 
 /* "host:port" or "[v6::addr]:port". */
@@ -297,42 +282,214 @@ pmx_status pmx_vpn_parse_wireguard(const char *text, pmx_vpn *out) {
 
 /* ----------------------------------------------------------- OpenVPN ----- */
 
-/* Inline blocks holding private material. Their contents are skipped and only
- * their presence is recorded. */
+/* Inline blocks holding private material. Only their presence is recorded. */
 static bool is_secret_tag(const char *tag) {
     static const char *const secrets[] = {"key",    "tls-auth",   "tls-crypt",
                                           "tls-crypt-v2", "secret", "pkcs12"};
     for (size_t i = 0; i < sizeof(secrets) / sizeof(secrets[0]); i++) {
-        if (ci_eq(tag, secrets[i])) {
+        if (strcmp(tag, secrets[i]) == 0) {
             return true;
         }
     }
     return false;
 }
 
-/* OpenVPN treats ANY <tag> … </tag> as an inline *file* whose body is data, not
- * configuration. We must do the same, and default to skipping.
+/*
+ * Reads a config the way OpenVPN 2.6 does (options.c: read_config_file,
+ * parse_line, check_inline_file). It has to be the same reading: every remote we
+ * find becomes a hole in the kill switch, so a line that OpenVPN takes for the
+ * body of a certificate must not become one, and an option that OpenVPN sees must
+ * not stay hidden from us.
  *
- * This used to allowlist ten known tags (ca/cert/dh/key/tls-auth/…) and parse
- * the body of everything else as directives — so a config could hide
- * `remote evil.example.com 443` inside a block we didn't recognize
- * (<auth-user-pass>, <crl-verify>, <peer-fingerprint>, <http-proxy-user-pass>, …)
- * and have it added as a tunnel endpoint. pmx_engine copies every parsed
- * endpoint into the lockdown ALLOWLIST, so that punched an attacker-chosen hole
- * straight through the kill switch — the exact config-injection this parser
- * exists to prevent. The old test only passed because it used <ca>.
+ *   - Words are separated by blanks, "" and '' keep them together, a backslash
+ *     escapes. '#' and ';' start a comment where a word would begin.
+ *   - The option name may have "--" in front and may be quoted.
+ *   - A line that is one word like <tag> starts an inline file: everything up to a
+ *     line starting with </tag> is data. Names are case-sensitive.
+ *   - <connection> is the exception. Its body is configuration.
  *
- * `<connection>` is the one deliberate exception: its body really is
- * configuration, and OpenVPN parses it as such. */
-static bool is_parsed_container_tag(const char *tag) {
-    /* Case-SENSITIVE, for the same reason the closing tag is: OpenVPN matches
-     * option names case-sensitively, so it treats <Connection> as an
-     * unrecognized inline FILE and never reads its body as configuration. A
-     * case-insensitive match here would parse a block OpenVPN ignores — letting
-     * `remote evil.example.com` inside <Connection> become a real endpoint (and
-     * hence a kill-switch allowlist entry), which is the exact injection the
-     * skip-everything default exists to prevent. Only lowercase is parsed. */
-    return strcmp(tag, "connection") == 0;
+ * Whatever OpenVPN would refuse to read is an error here too.
+ */
+#define OVPN_LINE 256 /* its line buffer; a longer line is an error */
+#define OVPN_WORDS 16
+
+typedef struct ovpn_line {
+    int number;
+    bool inline_file; /* word[0] is the tag, the body has been skipped */
+    size_t count;
+    char *word[OVPN_WORDS];
+    char text[OVPN_LINE * 2];
+} ovpn_line;
+
+/* Return false to stop reading. */
+typedef bool (*ovpn_visit)(void *ctx, ovpn_line *l);
+
+static bool ovpn_blank(char c) { return isspace((unsigned char)c) != 0; }
+
+/* What fgets() with a buffer of `size` would read next. */
+static size_t ovpn_chunk(const char *p, const char *end, size_t size) {
+    size_t n = 0;
+    while (p + n < end && n + 1 < size) {
+        if (p[n++] == '\n') {
+            break;
+        }
+    }
+    return n;
+}
+
+static bool ovpn_words(const char *p, const char *end, ovpn_line *l) {
+    size_t used = 0;
+    l->count = 0;
+    for (;;) {
+        while (p < end && ovpn_blank(*p)) {
+            p++;
+        }
+        if (p == end || *p == '#' || *p == ';') {
+            return true;
+        }
+        if (l->count == OVPN_WORDS) {
+            return true; /* OpenVPN stops here as well */
+        }
+        char quote = (*p == '"' || *p == '\'') ? *p++ : '\0';
+        l->word[l->count++] = l->text + used;
+        for (;; p++) {
+            if (p == end) {
+                if (quote != '\0') {
+                    return false; /* the quote is never closed */
+                }
+                break;
+            }
+            if (quote != '\0' ? *p == quote : ovpn_blank(*p)) {
+                p++;
+                break;
+            }
+            if (*p == '\\' && quote != '\'') {
+                p++;
+                if (p == end || !(*p == '\\' || *p == '"' || ovpn_blank(*p))) {
+                    return false;
+                }
+            }
+            l->text[used++] = *p;
+        }
+        l->text[used++] = '\0';
+    }
+}
+
+/* False when the text is not a config OpenVPN would read; *number is the line. */
+static bool ovpn_read(const char *p, const char *end, int *number, bool nested,
+                      ovpn_visit visit, void *ctx) {
+    while (p < end) {
+        ovpn_line l;
+        memset(&l, 0, sizeof(l));
+        size_t n = ovpn_chunk(p, end, OVPN_LINE + 1);
+        l.number = ++*number;
+        if (n >= OVPN_LINE || !ovpn_words(p, p + n, &l)) {
+            return false;
+        }
+        p += n;
+        if (l.count == 0) {
+            continue;
+        }
+        if (strncmp(l.word[0], "--", 2) == 0 && l.word[0][2] != '\0') {
+            l.word[0] += 2;
+        }
+        size_t len = strlen(l.word[0]);
+        if (l.count == 1 && len > 0 && l.word[0][0] == '<' &&
+            l.word[0][len - 1] == '>') {
+            char close[OVPN_LINE + 4];
+            l.word[0][len - 1] = '\0';
+            l.word[0]++;
+            int cn = snprintf(close, sizeof(close), "</%s>", l.word[0]);
+            const char *body = p;
+            const char *body_end = NULL;
+            int body_lines = 0;
+            while (p < end && body_end == NULL) {
+                size_t k = ovpn_chunk(p, end, OVPN_LINE);
+                const char *q = p;
+                while (q < p + k && ovpn_blank(*q)) {
+                    q++;
+                }
+                if ((size_t)(p + k - q) >= (size_t)cn &&
+                    memcmp(q, close, (size_t)cn) == 0) {
+                    body_end = p;
+                }
+                body_lines++;
+                p += k;
+            }
+            if (body_end == NULL) {
+                return false; /* no end tag */
+            }
+            if (strcmp(l.word[0], "connection") == 0) {
+                if (nested) {
+                    return false;
+                }
+                int inner = *number;
+                if (!ovpn_read(body, body_end, &inner, true, visit, ctx)) {
+                    *number = inner;
+                    return false;
+                }
+                *number += body_lines;
+                continue;
+            }
+            *number += body_lines;
+            l.inline_file = true;
+        }
+        if (!visit(ctx, &l)) {
+            return true;
+        }
+    }
+    return true;
+}
+
+typedef struct ovpn_parse {
+    pmx_vpn *out;
+    bool default_udp;
+    pmx_port default_port;
+} ovpn_parse;
+
+static bool is_tcp(const char *proto) {
+    return ci_eq(proto, "tcp") || ci_eq(proto, "tcp-client") ||
+           ci_eq(proto, "tcp4") || ci_eq(proto, "tcp6");
+}
+
+static bool ovpn_take(void *ctx, ovpn_line *l) {
+    ovpn_parse *c = (ovpn_parse *)ctx;
+    pmx_vpn *out = c->out;
+    char **tok = l->word;
+    const size_t n = l->count;
+    if (l->inline_file) {
+        if (is_secret_tag(tok[0])) {
+            out->has_inline_secrets = true;
+        }
+        return true;
+    }
+    if (strcmp(tok[0], "remote") == 0 && n >= 2) {
+        pmx_port port = (n >= 3) ? (pmx_port)strtol(tok[2], NULL, 10) : 0;
+        add_endpoint(out, tok[1], port, n >= 4 ? !is_tcp(tok[3]) : c->default_udp);
+    } else if (strcmp(tok[0], "proto") == 0 && n >= 2) {
+        c->default_udp = !is_tcp(tok[1]);
+    } else if (strcmp(tok[0], "port") == 0 && n >= 2) {
+        c->default_port = (pmx_port)strtol(tok[1], NULL, 10);
+    } else if ((strcmp(tok[0], "cipher") == 0 ||
+                strcmp(tok[0], "data-ciphers") == 0) && n >= 2) {
+        if (out->cipher[0] == '\0') {
+            pmx_strlcpy(out->cipher, tok[1], sizeof(out->cipher));
+        }
+    } else if (strcmp(tok[0], "auth") == 0 && n >= 2) {
+        pmx_strlcpy(out->auth_digest, tok[1], sizeof(out->auth_digest));
+    } else if (strcmp(tok[0], "dev") == 0 && n >= 2) {
+        pmx_strlcpy(out->dev, tok[1], sizeof(out->dev));
+    } else if (strcmp(tok[0], "auth-user-pass") == 0) {
+        out->requires_user_pass = true;
+    } else if (strcmp(tok[0], "redirect-gateway") == 0) {
+        out->full_tunnel = true;
+    } else if (strcmp(tok[0], "tun-mtu") == 0 && n >= 2) {
+        out->mtu = (int)strtol(tok[1], NULL, 10);
+    } else if (strcmp(tok[0], "dhcp-option") == 0 && n >= 3 &&
+               ci_eq(tok[1], "DNS")) {
+        pmx_strlcpy(out->dns, tok[2], sizeof(out->dns));
+    }
+    return true;
 }
 
 pmx_status pmx_vpn_parse_openvpn(const char *text, pmx_vpn *out) {
@@ -342,117 +499,18 @@ pmx_status pmx_vpn_parse_openvpn(const char *text, pmx_vpn *out) {
     pmx_vpn_init(out);
     out->kind = PMX_VPN_OPENVPN;
 
-    bool default_udp = true;
-    pmx_port default_port = 1194;
-    char skipping_tag[64];
-    skipping_tag[0] = '\0';
-
-    const char *p = skip_bom(text);
-    char line[1024];
-
-    while (*p != '\0') {
-        const char *nl = strchr(p, '\n');
-        size_t len = nl ? (size_t)(nl - p) : strlen(p);
-        if (len >= sizeof(line)) {
-            len = sizeof(line) - 1;
-        }
-        memcpy(line, p, len);
-        line[len] = '\0';
-        p = nl ? nl + 1 : p + strlen(p);
-        trim(line);
-
-        /* Inside a skipped inline block: look only for its closing tag so that
-         * base64 payloads are never interpreted as directives. */
-        if (skipping_tag[0] != '\0') {
-            if (line[0] == '<' && line[1] == '/') {
-                char close_tag[64];
-                pmx_strlcpy(close_tag, line + 2, sizeof(close_tag));
-                char *gt = strchr(close_tag, '>');
-                if (gt != NULL) {
-                    *gt = '\0';
-                }
-                /* Case-SENSITIVE, like OpenVPN: if we ended <ca> on a stray
-                 * </CA>, we would resume parsing at a point OpenVPN still
-                 * considers certificate data — and a `remote` line placed
-                 * there would be injected. Not matching just keeps skipping,
-                 * which fails closed. */
-                if (strcmp(close_tag, skipping_tag) == 0) {
-                    skipping_tag[0] = '\0';
-                }
-            }
-            continue;
-        }
-
-        if (line[0] == '<' && line[1] != '/') {
-            char tag[64];
-            pmx_strlcpy(tag, line + 1, sizeof(tag));
-            char *gt = strchr(tag, '>');
-            if (gt != NULL) {
-                *gt = '\0';
-            }
-            /* Skip EVERY inline block by default; only <connection> is parsed. */
-            if (!is_parsed_container_tag(tag)) {
-                if (is_secret_tag(tag)) {
-                    out->has_inline_secrets = true;
-                }
-                pmx_strlcpy(skipping_tag, tag, sizeof(skipping_tag));
-            }
-            continue;
-        }
-        if (line[0] == '<' && line[1] == '/') {
-            continue; /* stray close of a container we parsed inline */
-        }
-
-        strip_comment(line, true);
-        trim(line);
-        if (line[0] == '\0') {
-            continue;
-        }
-
-        char *tok[8];
-        size_t n = tokenize(line, tok, 8);
-        if (n == 0) {
-            continue;
-        }
-
-        if (ci_eq(tok[0], "remote") && n >= 2) {
-            pmx_port port = (n >= 3) ? (pmx_port)strtol(tok[2], NULL, 10) : 0;
-            bool udp = default_udp;
-            if (n >= 4) {
-                udp = !(ci_eq(tok[3], "tcp") || ci_eq(tok[3], "tcp-client") ||
-                        ci_eq(tok[3], "tcp4") || ci_eq(tok[3], "tcp6"));
-            }
-            add_endpoint(out, tok[1], port, udp);
-        } else if (ci_eq(tok[0], "proto") && n >= 2) {
-            default_udp = !(ci_eq(tok[1], "tcp") || ci_eq(tok[1], "tcp-client") ||
-                            ci_eq(tok[1], "tcp4") || ci_eq(tok[1], "tcp6"));
-        } else if (ci_eq(tok[0], "port") && n >= 2) {
-            default_port = (pmx_port)strtol(tok[1], NULL, 10);
-        } else if ((ci_eq(tok[0], "cipher") || ci_eq(tok[0], "data-ciphers")) &&
-                   n >= 2) {
-            if (out->cipher[0] == '\0') {
-                pmx_strlcpy(out->cipher, tok[1], sizeof(out->cipher));
-            }
-        } else if (ci_eq(tok[0], "auth") && n >= 2) {
-            pmx_strlcpy(out->auth_digest, tok[1], sizeof(out->auth_digest));
-        } else if (ci_eq(tok[0], "dev") && n >= 2) {
-            pmx_strlcpy(out->dev, tok[1], sizeof(out->dev));
-        } else if (ci_eq(tok[0], "auth-user-pass")) {
-            out->requires_user_pass = true;
-        } else if (ci_eq(tok[0], "redirect-gateway")) {
-            out->full_tunnel = true;
-        } else if (ci_eq(tok[0], "tun-mtu") && n >= 2) {
-            out->mtu = (int)strtol(tok[1], NULL, 10);
-        } else if (ci_eq(tok[0], "dhcp-option") && n >= 3 &&
-                   ci_eq(tok[1], "DNS")) {
-            pmx_strlcpy(out->dns, tok[2], sizeof(out->dns));
-        }
+    ovpn_parse c = {out, true, 1194};
+    int number = 0;
+    text = skip_bom(text);
+    if (!ovpn_read(text, text + strlen(text), &number, false, ovpn_take, &c)) {
+        PMX_LOGW("Line %d of the OpenVPN config is not one OpenVPN can read.", number);
+        return PMX_ERR_PARSE;
     }
 
     /* Apply the global proto/port to remotes that didn't specify one. */
     for (size_t i = 0; i < out->endpoint_count; i++) {
         if (out->endpoints[i].port == 0) {
-            out->endpoints[i].port = default_port ? default_port : 1194;
+            out->endpoints[i].port = c.default_port ? c.default_port : 1194;
         }
     }
 
@@ -462,18 +520,51 @@ pmx_status pmx_vpn_parse_openvpn(const char *text, pmx_vpn *out) {
     return PMX_OK;
 }
 
+typedef struct ovpn_find {
+    char *what;
+    size_t cap;
+    int line;
+} ovpn_find;
+
+static bool ovpn_forbidden(void *ctx, ovpn_line *l) {
+    ovpn_find *f = (ovpn_find *)ctx;
+    const char *name = l->word[0];
+    /* "config" would bring in lines nobody has looked at, also as <config>. */
+    if (strcmp(name, "management") == 0 || strncmp(name, "management-", 11) == 0 ||
+        strcmp(name, "config") == 0) {
+        pmx_strlcpy(f->what, name, f->cap);
+        f->line = l->number;
+        return false;
+    }
+    return true;
+}
+
+int pmx_vpn_own_control(const char *text, char *what, size_t cap) {
+    ovpn_find f = {what, cap, 0};
+    int number = 0;
+    what[0] = '\0';
+    text = skip_bom(text);
+    if (!ovpn_read(text, text + strlen(text), &number, false, ovpn_forbidden, &f)) {
+        return number;
+    }
+    return f.line;
+}
+
 /* ------------------------------------------------------------- loading --- */
 
+/* Real configs are a few kilobytes. */
+#define CONFIG_MAX (4L * 1024 * 1024)
+
 static pmx_status read_all(const char *path, char **out) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = pmx_fs_open(path, "rb");
     if (f == NULL) {
         return PMX_ERR_IO;
     }
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
-    if (sz < 0) {
+    if (sz < 0 || sz > CONFIG_MAX) {
         fclose(f);
-        return PMX_ERR_IO;
+        return sz < 0 ? PMX_ERR_IO : PMX_ERR_PARSE;
     }
     fseek(f, 0, SEEK_SET);
     char *buf = (char *)malloc((size_t)sz + 1);
@@ -484,6 +575,10 @@ static pmx_status read_all(const char *path, char **out) {
     size_t rd = fread(buf, 1, (size_t)sz, f);
     fclose(f);
     buf[rd] = '\0';
+    if (memchr(buf, '\0', rd) != NULL) {
+        free(buf); /* we would stop reading there, and the client would not */
+        return PMX_ERR_PARSE;
+    }
     *out = buf;
     return PMX_OK;
 }
@@ -549,13 +644,42 @@ pmx_status pmx_vpn_load_file(const char *path, pmx_vpn *out) {
     return PMX_OK;
 }
 
+pmx_status pmx_vpn_check_control(const char *path, char *why, size_t cap) {
+    char *text = NULL;
+    pmx_status st = read_all(path, &text);
+    if (st != PMX_OK) {
+        snprintf(why, cap, "the config file cannot be read");
+        return st;
+    }
+    char name[48];
+    int line = pmx_vpn_own_control(text, name, sizeof(name));
+    free(text);
+    if (line == 0) {
+        return PMX_OK;
+    }
+    if (name[0] == '\0') {
+        snprintf(why, cap, "line %d of the config is not one OpenVPN can read", line);
+    } else if (strcmp(name, "config") == 0) {
+        snprintf(why, cap,
+                 "line %d of the config includes another file. Put everything into "
+                 "one file.",
+                 line);
+    } else {
+        snprintf(why, cap,
+                 "line %d of the config sets \"%s\". ProxiMight controls OpenVPN "
+                 "itself, so remove that line.",
+                 line, name);
+    }
+    return PMX_ERR_INVALID_ARG;
+}
+
 /* ------------------------------------------------- vendor client lookup --- */
 
 static bool file_exists(const char *p) {
     if (p == NULL || p[0] == '\0') {
         return false;
     }
-    FILE *f = fopen(p, "rb");
+    FILE *f = pmx_fs_open(p, "rb");
     if (f != NULL) {
         fclose(f);
         return true;
@@ -606,6 +730,79 @@ pmx_status pmx_vpn_client_detect(pmx_vpn_kind kind, const char *override_path,
     return PMX_ERR_NOT_FOUND;
 }
 
+/* The program's own path is read by simpler rules than the arguments. */
+static bool plain_exe(const char *exe) {
+    size_t n = strlen(exe);
+    return n > 0 && strchr(exe, '"') == NULL && exe[n - 1] != '\\';
+}
+
+pmx_status pmx_vpn_command(char *out, size_t cap, const char *exe,
+                           const char *const *args, size_t count) {
+    if (out == NULL || cap == 0) {
+        return PMX_ERR_INVALID_ARG;
+    }
+    out[0] = '\0';
+    bool ok = plain_exe(exe) && pmx_cmdline_add(out, cap, exe);
+    for (size_t i = 0; ok && i < count; i++) {
+        ok = pmx_cmdline_add(out, cap, args[i]);
+    }
+    if (!ok) {
+        out[0] = '\0';
+        return PMX_ERR_INVALID_ARG;
+    }
+    return PMX_OK;
+}
+
+/* The client runs in another folder, so it gets the whole path. */
+static bool full_path(const char *path, char *out, size_t cap) {
+#if defined(_WIN32)
+    wchar_t in[PMX_MAX_PATH], full[PMX_MAX_PATH];
+    DWORD n = 0;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, in,
+                            PMX_MAX_PATH) == 0 ||
+        (n = GetFullPathNameW(in, PMX_MAX_PATH, full, NULL)) == 0 ||
+        n >= PMX_MAX_PATH) {
+        return false;
+    }
+    return WideCharToMultiByte(CP_UTF8, 0, full, -1, out, (int)cap, NULL, NULL) != 0;
+#else
+    if (path[0] != '/' || strlen(path) >= cap) {
+        return false;
+    }
+    pmx_strlcpy(out, path, cap);
+    return true;
+#endif
+}
+
+pmx_status pmx_vpn_openvpn_command(char *out, size_t cap, const char *exe,
+                                   const char *config, const char *port,
+                                   const char *password_file) {
+    char file[PMX_MAX_PATH], folder[PMX_MAX_PATH];
+    if (!full_path(config, file, sizeof(file))) {
+        if (out != NULL && cap > 0) {
+            out[0] = '\0';
+        }
+        return PMX_ERR_INVALID_ARG;
+    }
+    pmx_strlcpy(folder, file, sizeof(folder));
+    char *slash = strrchr(folder, '/');
+    char *back = strrchr(folder, '\\');
+    if (slash == NULL || (back != NULL && back > slash)) {
+        slash = back;
+    }
+    if (slash != NULL) {
+        slash[1] = '\0'; /* "C:\" needs it, the others do not mind */
+    }
+    /* --cd first: OpenVPN looks up "ca ca.crt" and the like in its own folder,
+     * and without this that is ours. A program planting a file there would have it
+     * read with our rights.
+     * --management last: a later one wins, and the config cannot replace the port
+     * or the password. */
+    const char *const args[] = {"--cd", folder, "--config", file, "--management",
+                                "127.0.0.1", port, password_file};
+    return pmx_vpn_command(out, cap, exe, args, sizeof(args) / sizeof(args[0]));
+}
+
 pmx_status pmx_vpn_bringup_command(const pmx_vpn *v, const pmx_vpn_client *client,
                                    char *out, size_t cap) {
     if (v == NULL || out == NULL || cap == 0) {
@@ -618,14 +815,12 @@ pmx_status pmx_vpn_bringup_command(const pmx_vpn *v, const pmx_vpn_client *clien
         return PMX_ERR_INVALID_ARG;
     }
     if (v->kind == PMX_VPN_WIREGUARD) {
-        snprintf(out, cap, "\"%s\" /installtunnelservice \"%s\"", exe,
-                 v->config_path);
-    } else {
-        /* --management gives a control socket to monitor/stop the tunnel. */
-        snprintf(out, cap, "\"%s\" --config \"%s\" --management 127.0.0.1 %u",
-                 exe, v->config_path, 25340u);
+        const char *const args[] = {"/installtunnelservice", v->config_path};
+        return pmx_vpn_command(out, cap, exe, args, 2);
     }
-    return PMX_OK;
+    /* Port and password file are new for every start. */
+    return pmx_vpn_openvpn_command(out, cap, exe, v->config_path, "<port>",
+                                   "<password file>");
 }
 
 pmx_status pmx_vpn_validate(const pmx_vpn *v, char *why, size_t why_size) {
@@ -658,7 +853,7 @@ pmx_status pmx_vpn_validate(const pmx_vpn *v, char *why, size_t why_size) {
     }
     if (v->config_path[0] == '\0') {
         VFAIL(PMX_ERR_INVALID_ARG,
-              "no config file path — the VPN client needs the original file");
+              "no config file path. The VPN client needs the original file");
     }
     if (why != NULL && why_size > 0) {
         why[0] = '\0';
