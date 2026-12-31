@@ -5,6 +5,65 @@
 #include <stdlib.h>
 #include <stdio.h>
 
+/* The rules of CommandLineToArgvW and the C runtime: backslashes are ordinary
+ * unless a quote follows them, where each needs a second one. */
+bool pmx_cmdline_add(char *buf, size_t cap, const char *arg) {
+    if (buf == NULL || arg == NULL) {
+        return false;
+    }
+    const size_t start = strlen(buf);
+    size_t n = start;
+    size_t slashes = 0;
+#define PUT(ch)                                                                 \
+    do {                                                                        \
+        if (n + 1 >= cap) {                                                     \
+            goto fail;                                                          \
+        }                                                                       \
+        buf[n++] = (ch);                                                        \
+    } while (0)
+    if (n > 0) {
+        PUT(' ');
+    }
+    bool quote = arg[0] == '\0';
+    for (const char *p = arg; *p != '\0' && !quote; p++) {
+        quote = !((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                  (*p >= '0' && *p <= '9') || strchr("-_./:", *p) != NULL);
+    }
+    if (quote) {
+        PUT('"');
+    }
+    for (const char *p = arg; *p != '\0'; p++) {
+        if ((unsigned char)*p < 0x20) {
+            goto fail;
+        }
+        if (*p == '\\') {
+            slashes++;
+        } else {
+            if (*p == '"') {
+                for (size_t i = 0; i < slashes + 1; i++) {
+                    PUT('\\');
+                }
+            }
+            slashes = 0;
+        }
+        PUT(*p);
+    }
+    if (quote) {
+        while (slashes-- > 0) {
+            PUT('\\');
+        }
+        PUT('"');
+    }
+#undef PUT
+    buf[n] = '\0';
+    return true;
+fail:
+    if (start < cap) {
+        buf[start] = '\0';
+    }
+    return false;
+}
+
 #if defined(_WIN32)
 
 #include <windows.h>
@@ -12,17 +71,26 @@
 struct pmx_proc {
     HANDLE process;
     HANDLE thread;
+    uint32_t pid;
     int exit_code;
 };
 
-/* CreateProcessA mutates its command line argument, so hand it a copy. */
-static char *dup_cmdline(const char *cmdline) {
-    size_t n = strlen(cmdline) + 1;
-    char *c = (char *)malloc(n);
-    if (c != NULL) {
-        memcpy(c, cmdline, n);
+/* UTF-8 to UTF-16, in a buffer of its own because CreateProcessW writes to it.
+ * Text that is not UTF-8 came from an older Windows without the UTF-8 code page
+ * and is taken as the system's own encoding. */
+static WCHAR *wide_cmdline(const char *cmdline) {
+    UINT cp = CP_UTF8;
+    int n = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, cmdline, -1, NULL, 0);
+    if (n == 0) {
+        cp = CP_ACP;
+        n = MultiByteToWideChar(cp, 0, cmdline, -1, NULL, 0);
     }
-    return c;
+    WCHAR *w = n > 0 ? (WCHAR *)malloc((size_t)n * sizeof(WCHAR)) : NULL;
+    if (w != NULL && MultiByteToWideChar(cp, 0, cmdline, -1, w, n) == 0) {
+        free(w);
+        w = NULL;
+    }
+    return w;
 }
 
 /* Read everything currently readable from `rd`, appending into out/total. Once
@@ -86,7 +154,7 @@ pmx_status pmx_proc_run(const char *cmdline, int timeout_ms, int *exit_code,
         SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
     }
 
-    STARTUPINFOA si;
+    STARTUPINFOW si;
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
     if (capture) {
@@ -103,7 +171,7 @@ pmx_status pmx_proc_run(const char *cmdline, int timeout_ms, int *exit_code,
     PROCESS_INFORMATION pi;
     ZeroMemory(&pi, sizeof(pi));
 
-    char *cmd = dup_cmdline(cmdline);
+    WCHAR *cmd = wide_cmdline(cmdline);
     if (cmd == NULL) {
         if (capture) {
             CloseHandle(rd);
@@ -112,7 +180,7 @@ pmx_status pmx_proc_run(const char *cmdline, int timeout_ms, int *exit_code,
         return PMX_ERR_NO_MEMORY;
     }
 
-    BOOL ok = CreateProcessA(NULL, cmd, NULL, NULL, capture ? TRUE : FALSE,
+    BOOL ok = CreateProcessW(NULL, cmd, NULL, NULL, capture ? TRUE : FALSE,
                              CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
     free(cmd);
     if (capture) {
@@ -183,7 +251,7 @@ pmx_status pmx_proc_spawn(const char *cmdline, pmx_proc **out) {
     }
     *out = NULL;
 
-    STARTUPINFOA si;
+    STARTUPINFOW si;
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
@@ -192,11 +260,11 @@ pmx_status pmx_proc_spawn(const char *cmdline, pmx_proc **out) {
     PROCESS_INFORMATION pi;
     ZeroMemory(&pi, sizeof(pi));
 
-    char *cmd = dup_cmdline(cmdline);
+    WCHAR *cmd = wide_cmdline(cmdline);
     if (cmd == NULL) {
         return PMX_ERR_NO_MEMORY;
     }
-    BOOL ok = CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL,
+    BOOL ok = CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL,
                              NULL, &si, &pi);
     free(cmd);
     if (!ok) {
@@ -219,6 +287,7 @@ pmx_status pmx_proc_spawn(const char *cmdline, pmx_proc **out) {
     }
     p->process = pi.hProcess;
     p->thread = pi.hThread;
+    p->pid = pi.dwProcessId;
     p->exit_code = -1;
     *out = p;
     return PMX_OK;
@@ -238,6 +307,8 @@ bool pmx_proc_running(pmx_proc *p) {
     p->exit_code = (int)code;
     return false;
 }
+
+uint32_t pmx_proc_pid(const pmx_proc *p) { return p != NULL ? p->pid : 0; }
 
 int pmx_proc_exit_code(pmx_proc *p) {
     if (p == NULL) {
@@ -310,9 +381,18 @@ pmx_status pmx_proc_spawn(const char *cmdline, pmx_proc **out) {
     return PMX_ERR_UNSUPPORTED;
 }
 bool pmx_proc_running(pmx_proc *p) { (void)p; return false; }
+uint32_t pmx_proc_pid(const pmx_proc *p) { (void)p; return 0; }
 int pmx_proc_exit_code(pmx_proc *p) { (void)p; return -1; }
 void pmx_proc_kill(pmx_proc *p) { (void)p; }
 void pmx_proc_free(pmx_proc *p) { (void)p; }
 bool pmx_proc_is_elevated(void) { return geteuid() == 0; }
 
 #endif
+
+uint32_t pmx_proc_self(void) {
+#if defined(_WIN32)
+    return (uint32_t)GetCurrentProcessId();
+#else
+    return (uint32_t)getpid();
+#endif
+}

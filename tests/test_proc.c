@@ -98,7 +98,7 @@ int main(void) {
 #else
     int code = -1;
     CHECK(pmx_proc_run("true", 1000, &code, NULL, 0) == PMX_ERR_UNSUPPORTED);
-    printf("proc: Windows-only for now; skipped\n");
+    return pmx_test_skip("child processes are implemented on Windows only");
 #endif
 
     return pmx_test_report();

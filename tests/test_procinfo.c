@@ -10,8 +10,52 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 
+typedef struct port_seen {
+    uint16_t port;
+    int v4, v6, others;
+} port_seen;
+
+static void on_port(void *user, uint8_t family, uint16_t lport, uint32_t pid) {
+    port_seen *s = (port_seen *)user;
+    if (lport == s->port) {
+        s->v4 += family == 4 && pid == GetCurrentProcessId();
+        s->v6 += family == 6 && pid == GetCurrentProcessId();
+        s->others += pid != GetCurrentProcessId();
+    }
+}
+
+/* A UDP socket is listed for every family it can send as. */
+static void test_udp_ports(void) {
+    for (int both = 0; both < 2; both++) {
+        struct sockaddr_in6 a;
+        int size = both ? sizeof(a) : sizeof(struct sockaddr_in);
+        DWORD off = 0;
+        port_seen s = {0, 0, 0, 0};
+        memset(&a, 0, sizeof(a));
+        a.sin6_family = (ADDRESS_FAMILY)(both ? AF_INET6 : AF_INET);
+        SOCKET u = socket(a.sin6_family, SOCK_DGRAM, 0);
+        if (u == INVALID_SOCKET) {
+            continue; /* no IPv6 here */
+        }
+        if (both) {
+            setsockopt(u, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&off, sizeof(off));
+        }
+        CHECK(bind(u, (struct sockaddr *)&a, size) == 0);
+        getsockname(u, (struct sockaddr *)&a, &size);
+        s.port = ntohs(a.sin6_port); /* where it is in both */
+        CHECK(pmx_procinfo_udp_ports(on_port, &s));
+        CHECK_EQ_INT(s.v4, 1);
+        CHECK_EQ_INT(s.v6, both);
+        closesocket(u);
+        s.v4 = s.v6 = 0;
+        CHECK(pmx_procinfo_udp_ports(on_port, &s));
+        CHECK_EQ_INT(s.v4 + s.v6, 0);
+    }
+}
+
 int main(void) {
     pmx_net_init();
+    test_udp_ports();
 
     /* A loopback listener on an ephemeral port. */
     SOCKET lis = socket(AF_INET, SOCK_STREAM, 0);
